@@ -1,7 +1,7 @@
 
 include { COMPUTE_COLOR_CLUSTER_WORKFLOW; get_cluster_stats } from "../shared/nextflow/color_workflow.nf"
 include { get_sequences } from "../shared/nextflow/sequence.nf"
-include { merge_stats; prepareJobName; prepareSsnFilename; unzip_ssn } from "../shared/nextflow/util.nf"
+include { merge_stats; prepareJobName; prepareSsnFilename; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { condense_redundant } from "../shared/nextflow/blast.nf"
 
 process get_fasta_id_list {
@@ -150,6 +150,8 @@ process create_cdhit_table {
 }
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -183,5 +185,9 @@ workflow {
     files_to_merge = files_to_merge_stream.collect()
 
     merge_stats(files_to_merge)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

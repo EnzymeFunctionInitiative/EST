@@ -1,5 +1,5 @@
 
-include { merge_stats; prepareJobName; prepareSsnFilename; unzip_ssn } from "../shared/nextflow/util.nf"
+include { merge_stats; prepareJobName; prepareSsnFilename; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { merge_results as merge_median_raw }      from './helper/merge_results.nf'
 include { merge_results as merge_median_norm }     from './helper/merge_results.nf'
 include { merge_results as merge_median_ags }      from './helper/merge_results.nf'
@@ -117,6 +117,8 @@ process get_cluster_mapping {
 }
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -163,5 +165,9 @@ workflow {
     files_to_merge = files_to_merge_stream.collect()
 
     merge_stats(files_to_merge)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

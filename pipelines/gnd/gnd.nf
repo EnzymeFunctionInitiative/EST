@@ -1,4 +1,6 @@
 
+include { writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
+
 process create_gnd {
     publishDir params.final_output_dir, mode: 'copy'
     input:
@@ -164,6 +166,8 @@ process convert_to_id_list {
 }
 
 workflow {
+    writeRunInfo()
+
     def input_file_ch = Channel.fromPath(params.input_file)
 
     if (params.import_mode == "view") {
@@ -188,5 +192,9 @@ workflow {
 
         gnd = create_gnd(id_list, extra_metadata_file)
     }
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

@@ -1,10 +1,12 @@
 
 include { COLOR_AND_RETRIEVE } from "../shared/nextflow/color_workflow.nf"
-include { merge_stats; unzip_ssn } from "../shared/nextflow/util.nf"
+include { merge_stats; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { color_ssn } from "../shared/nextflow/color_xgmml.nf"
 
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -21,5 +23,9 @@ workflow {
     stats_merge = color_work.cluster_stats.mix(colored_ssn.stats)
     stats_merge.collect().set { files_to_merge }
     final_stats = merge_stats(files_to_merge)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 
