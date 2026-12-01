@@ -93,17 +93,20 @@ process merge_stats {
 def gitOutput(args, trim = true) {
     // Run a git command against the repo checkout that holds the running pipeline and return
     // its stdout (trimmed unless trim is false), or null if git is missing or the command fails
-    // (e.g. the code was installed from a tarball without a .git directory).
+    // (e.g. the code was installed from a tarball without a .git directory). Failures are
+    // logged as warnings with git's stderr so the cause shows up in nextflow.log.
     try {
         def proc = (["git", "-C", projectDir.toString()] + args).execute()
         def out = new StringBuffer()
         def err = new StringBuffer()
         proc.waitForProcessOutput(out, err)
         if (proc.exitValue() != 0) {
+            log.warn "git ${args.join(' ')} failed in ${projectDir} (exit ${proc.exitValue()}): ${err.toString().trim()}"
             return null
         }
         return trim ? out.toString().trim() : out.toString()
     } catch (IOException e) {
+        log.warn "Could not run git in ${projectDir}: ${e.message}"
         return null
     }
 }
@@ -148,21 +151,19 @@ def runInfoFile() {
 
 
 def collectRunInfo() {
-    // Gather the repo commit, Nextflow runtime details, and params (sorted by name) for the
-    // current run. workflow.commitId is only set when Nextflow pulls the pipeline from a
-    // repository, so ask git directly. repo_dirty lists local changes and untracked files,
-    // which are expected in deployed checkouts with machine-specific config.
+    // Gather the repo commit, the workflow script name (e.g. "est.nf"), Nextflow runtime
+    // details, and params (sorted by name) for the current run. workflow.commitId is only set
+    // when Nextflow pulls the pipeline from a repository, so ask git directly. repo_dirty lists
+    // local changes and untracked files, which are expected in deployed checkouts with
+    // machine-specific config.
     return [
         repo_commit: gitOutput(["rev-parse", "HEAD"]) ?: "unknown",
         repo_dirty: gitStatusFiles(),
+        script_name: workflow.scriptName,
         start_time: workflow.start.toString(),
         params: jsonSafe(new TreeMap(params)),
         nextflow_version: nextflow.version.toString(),
         nextflow_build: nextflow.build.toString(),
-        run_name: workflow.runName,
-        session_id: workflow.sessionId.toString(),
-        resume: workflow.resume,
-        script_file: workflow.scriptFile.toString(),
     ]
 }
 
@@ -206,11 +207,52 @@ def writeRunInfo() {
 }
 
 
+def cpuHours() {
+    // Total CPU hours for the run, the same quantity as the "CPU hours" line Nextflow prints at
+    // the end of a run: realtime x cpus summed over succeeded, failed (including retried and
+    // ignored), and cached tasks. Rounded to three decimals rather than Nextflow's one, and
+    // never replaced by "(a few seconds)". Returns null if the stats are unavailable.
+    try {
+        def stats = workflow.stats
+        def millis = [stats.succeedDuration, stats.failedDuration, stats.cachedDuration].sum { it.toMillis() }
+        return (millis / 3_600_000).setScale(3, java.math.RoundingMode.HALF_UP)
+    } catch (Exception e) {
+        log.warn "Could not compute CPU hours: ${e.message}"
+        return null
+    }
+}
+
+
+def taskCounts() {
+    // Number of tasks in each end state for the run, from workflow.stats. On a resumed run,
+    // cached counts tasks reused from the earlier run; retries and ignored show how often an
+    // errorStrategy recovered from a failure. Returns null if the stats are unavailable.
+    try {
+        def stats = workflow.stats
+        return [
+            succeeded: stats.succeededCount,
+            failed: stats.failedCount,
+            ignored: stats.ignoredCount,
+            cached: stats.cachedCount,
+            retries: stats.retriesCount,
+            aborted: stats.abortedCount,
+        ]
+    } catch (Exception e) {
+        log.warn "Could not collect task counts: ${e.message}"
+        return null
+    }
+}
+
+
 def writeRunCompletion() {
-    // Add a "completion" section to the run info file from workflow.onComplete. The error
-    // fields are null on success. If the start record is missing or unreadable, it is rebuilt
-    // so the file still names the code that ran. Failures are logged rather than thrown so they
-    // do not hide the workflow's own error.
+    // Add the run's final status to the run info file from workflow.onComplete. exitStatus is
+    // the failing task's exit code (not the nextflow launcher's), 0 on success, and null for
+    // failures outside a task or when the task's exit code was never written. errorMessage is
+    // the failing task's stderr (or stdout), and errorReport is Nextflow's full error report;
+    // both are null on success. A file without a "success" key belongs to a run that never
+    // reached this handler (e.g. a killed head job). If the start record is missing or
+    // unreadable, it is rebuilt so the file still names the code that ran. Failures are logged
+    // rather than thrown so they do not hide the workflow's own error.
     try {
         def target = runInfoFile()
         if (target == null) {
@@ -228,14 +270,16 @@ def writeRunCompletion() {
         if (!(info instanceof Map)) {
             info = collectRunInfo()
         }
-        info.completion = [
+        info.putAll([
             success: workflow.success,
             complete_time: workflow.complete?.toString(),
             duration: workflow.duration?.toString(),
+            cpu_hours: cpuHours(),
+            task_counts: taskCounts(),
             exitStatus: workflow.exitStatus,
             errorMessage: workflow.errorMessage,
             errorReport: workflow.errorReport,
-        ]
+        ])
         writeJsonFile(target, info)
     } catch (Exception e) {
         log.warn "Could not write run completion info: ${e.message}"
