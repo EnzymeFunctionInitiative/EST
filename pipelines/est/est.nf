@@ -2,8 +2,10 @@
 include { REPORTING } from "./subworkflows/reporting.nf"
 include { ALL_BY_ALL } from "./subworkflows/all_by_all.nf"
 include { IMPORT_AND_FILTER } from "./subworkflows/import.nf"
+include { writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 workflow {
+    writeRunInfo()
 
     initial_data = IMPORT_AND_FILTER()
 
@@ -23,5 +25,9 @@ workflow {
         initial_data.accession_table.collect(),
         initial_data.import_stats,
         initial_data.sequence_metadata.collect())
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

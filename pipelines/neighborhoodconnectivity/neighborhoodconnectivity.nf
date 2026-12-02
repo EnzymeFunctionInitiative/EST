@@ -1,6 +1,6 @@
 
 include { sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
-include { prepareSsnFilename; unzip_ssn } from "../shared/nextflow/util.nf"
+include { prepareSsnFilename; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 process compute_connectivity_from_ssn {
     publishDir params.final_output_dir, mode: "copy", pattern: "{nc.tab}"
@@ -62,6 +62,8 @@ process make_nc_legend {
 }
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         raw_ssn_file = unzip_ssn(params.ssn_input)
     } else {
@@ -75,5 +77,9 @@ workflow {
     colored = color_by_connectivity(ssn_file, nc_table)
 
     legend = make_nc_legend(nc_table)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

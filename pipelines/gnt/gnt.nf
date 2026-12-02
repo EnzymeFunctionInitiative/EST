@@ -1,6 +1,6 @@
 
 include { COLOR_AND_RETRIEVE; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
-include { prepareSsnFilename; merge_stats; unzip_ssn } from "../shared/nextflow/util.nf"
+include { prepareSsnFilename; merge_stats; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 cluster_data_dir = "cluster-data"
 
@@ -103,6 +103,8 @@ process zip_directories {
 
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         raw_ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -132,5 +134,9 @@ workflow {
     files_to_merge_stream = gnn_data.stats.mix(colored_ssn.stats, color_work.cluster_stats)
     files_to_merge_stream.collect().set { files_to_merge }
     stats = merge_stats(files_to_merge)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

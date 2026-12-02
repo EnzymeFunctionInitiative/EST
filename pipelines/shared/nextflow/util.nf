@@ -89,3 +89,200 @@ process merge_stats {
     """
 }
 
+
+def gitOutput(args, trim = true) {
+    // Run a git command against the repo checkout that holds the running pipeline and return
+    // its stdout (trimmed unless trim is false), or null if git is missing or the command fails
+    // (e.g. the code was installed from a tarball without a .git directory). Failures are
+    // logged as warnings with git's stderr so the cause shows up in nextflow.log.
+    try {
+        def proc = (["git", "-C", projectDir.toString()] + args).execute()
+        def out = new StringBuffer()
+        def err = new StringBuffer()
+        proc.waitForProcessOutput(out, err)
+        if (proc.exitValue() != 0) {
+            log.warn "git ${args.join(' ')} failed in ${projectDir} (exit ${proc.exitValue()}): ${err.toString().trim()}"
+            return null
+        }
+        return trim ? out.toString().trim() : out.toString()
+    } catch (IOException e) {
+        log.warn "Could not run git in ${projectDir}: ${e.message}"
+        return null
+    }
+}
+
+
+def gitStatusFiles() {
+    // Map each modified, staged, deleted, or untracked path in the repo checkout to its
+    // two-letter `git status --porcelain` code (e.g. " M", "A ", "??"), sorted by path.
+    // Untracked directories are listed once as "dir/", and ignored files are not listed.
+    // Renames and copies are keyed as "old -> new". Returns an empty map for a clean checkout
+    // and null when git is unavailable.
+    // -z keeps paths unquoted and stops trimming from eating a leading space in the code.
+    def status = gitOutput(["status", "--porcelain=v1", "-z"], false)
+    if (status == null) {
+        return null
+    }
+    def files = new TreeMap()
+    def entries = status.split("\u0000") as List
+    def i = 0
+    while (i < entries.size()) {
+        def entry = entries[i++]
+        if (entry.length() < 4) {
+            continue
+        }
+        def code = entry.substring(0, 2)
+        def path = entry.substring(3)
+        // For renames and copies the entry after the new path holds the original path
+        if ((code.contains("R") || code.contains("C")) && i < entries.size()) {
+            path = "${entries[i++]} -> ${path}".toString()
+        }
+        files[path] = code
+    }
+    return files
+}
+
+
+def runInfoFile() {
+    // Location of the JSON file that records which code and Nextflow version produced a run,
+    // or null when no output directory was given
+    return params.final_output_dir ? file("${params.final_output_dir}/run_info.json") : null
+}
+
+
+def collectRunInfo() {
+    // Gather the repo commit, the workflow script name (e.g. "est.nf"), Nextflow runtime
+    // details, and params (sorted by name) for the current run. workflow.commitId is only set
+    // when Nextflow pulls the pipeline from a repository, so ask git directly. repo_dirty lists
+    // local changes and untracked files, which are expected in deployed checkouts with
+    // machine-specific config.
+    return [
+        repo_commit: gitOutput(["rev-parse", "HEAD"]) ?: "unknown",
+        repo_dirty: gitStatusFiles(),
+        script_name: workflow.scriptName,
+        start_time: workflow.start.toString(),
+        params: jsonSafe(new TreeMap(params)),
+        nextflow_version: nextflow.version.toString(),
+        nextflow_build: nextflow.build.toString(),
+    ]
+}
+
+
+def jsonSafe(value) {
+    // Convert a value into types JsonOutput writes cleanly. Params can hold Nextflow types such
+    // as MemoryUnit (20.GB), Duration, or Path, which would otherwise be serialized as objects
+    // full of getters, so anything that is not a JSON primitive is written as its string form.
+    if (value == null || value instanceof Boolean || value instanceof Number) {
+        return value
+    }
+    if (value instanceof Map) {
+        return value.collectEntries { k, v -> [(k.toString()): jsonSafe(v)] }
+    }
+    if (value instanceof Collection) {
+        return value.collect { jsonSafe(it) }
+    }
+    return value.toString()
+}
+
+
+def writeJsonFile(target, data) {
+    // Write data as pretty-printed JSON, going through a temporary file in the same directory
+    // so that a run killed mid-write never leaves a truncated file behind
+    target.parent.mkdirs()
+    def tmp = file("${target}.tmp")
+    tmp.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(data)) + "\n"
+    java.nio.file.Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+}
+
+
+def writeRunInfo() {
+    // Record the EST commit and Nextflow version at the start of a run. Call this as the first
+    // statement of an entry workflow so the file exists even if the run is later killed.
+    // A resumed run into the same output directory overwrites the previous record.
+    def target = runInfoFile()
+    if (target == null) {
+        error "params.final_output_dir must be set to record run info"
+    }
+    writeJsonFile(target, collectRunInfo())
+}
+
+
+def cpuHours() {
+    // Total CPU hours for the run, the same quantity as the "CPU hours" line Nextflow prints at
+    // the end of a run: realtime x cpus summed over succeeded, failed (including retried and
+    // ignored), and cached tasks. Rounded to three decimals rather than Nextflow's one, and
+    // never replaced by "(a few seconds)". Returns null if the stats are unavailable.
+    try {
+        def stats = workflow.stats
+        def millis = [stats.succeedDuration, stats.failedDuration, stats.cachedDuration].sum { it.toMillis() }
+        return (millis / 3_600_000).setScale(3, java.math.RoundingMode.HALF_UP)
+    } catch (Exception e) {
+        log.warn "Could not compute CPU hours: ${e.message}"
+        return null
+    }
+}
+
+
+def taskCounts() {
+    // Number of tasks in each end state for the run, from workflow.stats. On a resumed run,
+    // cached counts tasks reused from the earlier run; retries and ignored show how often an
+    // errorStrategy recovered from a failure. Returns null if the stats are unavailable.
+    try {
+        def stats = workflow.stats
+        return [
+            succeeded: stats.succeededCount,
+            failed: stats.failedCount,
+            ignored: stats.ignoredCount,
+            cached: stats.cachedCount,
+            retries: stats.retriesCount,
+            aborted: stats.abortedCount,
+        ]
+    } catch (Exception e) {
+        log.warn "Could not collect task counts: ${e.message}"
+        return null
+    }
+}
+
+
+def writeRunCompletion() {
+    // Add the run's final status to the run info file from workflow.onComplete. exitStatus is
+    // the failing task's exit code (not the nextflow launcher's), 0 on success, and null for
+    // failures outside a task or when the task's exit code was never written. errorMessage is
+    // the failing task's stderr (or stdout), and errorReport is Nextflow's full error report;
+    // both are null on success. A file without a "success" key belongs to a run that never
+    // reached this handler (e.g. a killed head job). If the start record is missing or
+    // unreadable, it is rebuilt so the file still names the code that ran. Failures are logged
+    // rather than thrown so they do not hide the workflow's own error.
+    try {
+        def target = runInfoFile()
+        if (target == null) {
+            log.warn "params.final_output_dir is not set; skipping run completion info"
+            return
+        }
+        def info = null
+        if (target.exists()) {
+            try {
+                info = new groovy.json.JsonSlurper().parseText(target.text)
+            } catch (Exception e) {
+                log.warn "Could not parse ${target}; rebuilding it: ${e.message}"
+            }
+        }
+        if (!(info instanceof Map)) {
+            info = collectRunInfo()
+        }
+        info.putAll([
+            success: workflow.success,
+            complete_time: workflow.complete?.toString(),
+            duration: workflow.duration?.toString(),
+            cpu_hours: cpuHours(),
+            task_counts: taskCounts(),
+            exitStatus: workflow.exitStatus,
+            errorMessage: workflow.errorMessage,
+            errorReport: workflow.errorReport,
+        ])
+        writeJsonFile(target, info)
+    } catch (Exception e) {
+        log.warn "Could not write run completion info: ${e.message}"
+    }
+}
+

@@ -2,6 +2,7 @@
 include { filter_ids; GET_SOURCE_IDS; get_user_filter_file; get_sequences; get_sunburst_data } from "../shared/nextflow/sequence.nf"
 include { create_blast_db } from "../shared/nextflow/blast.nf"
 include { visualize_length_histograms } from "../shared/nextflow/reporting.nf"
+include { writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 process process_sunburst_stats {
     publishDir params.final_output_dir, mode: 'copy'
@@ -38,6 +39,7 @@ process get_length_histogram_fasta {
 }
 
 workflow {
+    writeRunInfo()
 
     // We get sequence IDs and basic metadata from the input source, including those in FASTA files
     source_data = GET_SOURCE_IDS()
@@ -72,5 +74,9 @@ workflow {
 
     create_blast_db(fasta_file_tuple)
 
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 

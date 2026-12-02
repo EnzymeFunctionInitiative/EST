@@ -1,6 +1,6 @@
 
 include { all_by_all_blast; blastreduce; blastreduce_transcode_fasta; condense_redundant; create_blast_db; restore_condensed; sort_and_split_fasta } from "../shared/nextflow/blast.nf"
-include { unzip_ssn } from "../shared/nextflow/util.nf"
+include { unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { compute_clusters; get_id_list; get_ssn_id_info; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
 
 process compute_blast_conv_ratio {
@@ -93,6 +93,8 @@ process count_fasta {
 }
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         raw_ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -181,5 +183,9 @@ workflow {
 
     // Merge the data for all the clusters into one file
     merge_conv_ratios(stats_files.collect(), cr_table)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
 
