@@ -1,4 +1,6 @@
 
+include { create_network_viewer as create_network_viewer_full } from "../shared/nextflow/network_viewer.nf"
+include { create_network_viewer as create_network_viewer_repnode } from "../shared/nextflow/network_viewer.nf"
 include { filter_ids; get_sunburst_data; get_user_filter_file } from "../shared/nextflow/sequence.nf"
 include { memoryBudget; prepareJobName; prepareSsnFilename; merge_stats } from "../shared/nextflow/util.nf"
 
@@ -122,7 +124,8 @@ process create_full_ssn {
         path ssn_meta_file
         path nc_table // Optional (can be empty)
     output:
-        path "full_ssn.xgmml.zip", emit: "ssn"
+        path "full_ssn.xgmml.zip", emit: "ssn_zip"
+        path "full_ssn.xgmml", emit: "ssn"
         path "full_stats.json", emit: "stats"
 
     script:
@@ -165,7 +168,8 @@ process create_repnode_ssns {
         path ssn_meta_file
         tuple val(repnode_pct), path(repnode_cdhit), path(nc_table)
     output:
-        path "repnode_${repnode_pct}_ssn.xgmml.zip", emit: "ssn"
+        path "repnode_${repnode_pct}_ssn.xgmml.zip", emit: "ssn_zip"
+        path "repnode_${repnode_pct}_ssn.xgmml", emit: "ssn"
         path "repnode_${repnode_pct}_stats.json", emit: "stats"
 
     script:
@@ -192,7 +196,7 @@ process create_repnode_ssns {
         --db-version ${params.db_version} \
         \$NC_ARG \
         --stats repnode_${repnode_pct}_stats.json
-    mv "${temp_name}" "${file_name}"
+    cp "${temp_name}" "${file_name}"
     zip "${temp_name}.zip" "${file_name}"
     rm "${file_name}"
     """
@@ -340,6 +344,8 @@ workflow {
     // Create full network
     full_ssn = create_full_ssn(thresholded_blast, filtered_fasta, ssn_meta_file, full_nc_table)
 
+    create_network_viewer_full(full_ssn.ssn)
+
     // Create repnode networks
     if (params.make_repnodes) {
         // Get a channel so we can parallelize the computations
@@ -361,6 +367,8 @@ workflow {
 
         repnode_ssns = create_repnode_ssns(thresholded_blast, filtered_fasta, ssn_meta_file, create_repnode_inputs)
         repnode_stats = repnode_ssns.stats
+
+        create_network_viewer_repnode(repnode_ssns.ssn)
     } else {
         repnode_stats = Channel.of([])
     }
