@@ -1,5 +1,5 @@
 
-include { COLOR_AND_RETRIEVE, sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
+include { COLOR_AND_RETRIEVE; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
 include { merge_stats; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { color_ssn } from "../shared/nextflow/color_xgmml.nf"
 include { ALIGN_AND_ANALYZE } from "./subworkflows/msa.nf"
