@@ -2,6 +2,7 @@
 process create_network_viewer {
     label 'TASK_create_network_viewer'
     publishDir params.final_output_dir, mode: "copy", pattern: "*.{html,json}"
+    errorStrategy 'ignore'
 
     input:
         path ssn_input
@@ -15,6 +16,8 @@ process create_network_viewer {
     """
     python $projectDir/../shared/network_viewer/build.py \
         ${ssn_input} \
+        --html-template $projectDir/../shared/network_viewer/assets/viewer_template.html \
+        --about-template $projectDir/../shared/network_viewer/assets/about_template.json \
         -o ${file_name_stem}.html \
         --this-network-only \
         --summary ${file_name_stem}.viewer.json
