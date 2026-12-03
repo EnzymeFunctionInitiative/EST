@@ -12,15 +12,17 @@ process create_network_viewer {
 
     script:
     def file_name_stem = ssn_input.name.replaceAll(/\.xgmml$/, '')
+    def build_script = "${projectDir}/../shared/network_viewer/build.py"
 
     """
-    python $projectDir/../shared/network_viewer/build.py \
-        ${ssn_input} \
-        --html-template $projectDir/../shared/network_viewer/assets/viewer_template.html \
-        --about-template $projectDir/../shared/network_viewer/assets/about_template.json \
-        -o ${file_name_stem}.html \
-        --this-network-only \
-        --summary ${file_name_stem}.viewer.json
+    if [ -f "${build_script}" ]; then
+        python ${build_script} \
+            ${ssn_input} \
+            --about-template $projectDir/../shared/network_viewer/assets/about_template.json \
+            -o ${file_name_stem}.html \
+            --this-network-only \
+            --summary ${file_name_stem}.viewer.json
+    fi
     """
 }
 
