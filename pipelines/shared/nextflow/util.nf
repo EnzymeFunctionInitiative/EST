@@ -7,10 +7,13 @@ def memoryBudget(mem, frac = 0.8, min_headroom_mb = 1024, min_budget_mb = 256) {
     // never less than min_budget_mb. Callers format the result for their tool, e.g.
     //   DuckDB: "${memoryBudget(task.memory).toMega()}MiB"
     //   CD-HIT: -M ${memoryBudget(task.memory, 0.9).toMega()}
-    if (!(mem instanceof nextflow.util.MemoryUnit)) {
+    if (mem == null) {
+        log.warn "memoryBudget: task.memory is null; falling back to default 5.GB allocation"
+        mem = new nextflow.util.MemoryUnit(5L * 1024L * 1024L * 1024L)
+    } else if (!(mem instanceof nextflow.util.MemoryUnit)) {
         throw new IllegalArgumentException(
             "memoryBudget: expected a MemoryUnit (e.g. task.memory) but got " +
-            "${mem == null ? 'null' : mem.getClass().name}; set a memory allocation for this process"
+            "${mem.getClass().name}; set a memory allocation for this process"
         )
     }
     def total_mb = mem.toMega()
@@ -244,6 +247,57 @@ def taskCounts() {
 }
 
 
+def efiExitCodeName(code) {
+    def names = [
+        0: 'EX_OK', 1: 'EX_GENERAL', 2: 'EX_CLI_USAGE',
+        64: 'EX_USAGE', 65: 'EX_DATAERR', 66: 'EX_NOINPUT',
+        69: 'EX_UNAVAILABLE', 70: 'EX_SOFTWARE', 71: 'EX_OSERR',
+        73: 'EX_CANTCREAT', 74: 'EX_IOERR', 75: 'EX_TEMPFAIL',
+        76: 'EX_PROTOCOL', 77: 'EX_NOPERM', 78: 'EX_CONFIG',
+        80: 'EX_EFI_FASTA_SINGLE_SEQ', 81: 'EX_EFI_NUCLEOTIDE_SEQ',
+        82: 'EX_EFI_TAXONOMY_EMPTY', 83: 'EX_EFI_NO_GENOMIC_CONTEXT',
+        84: 'EX_EFI_BLAST_NO_HITS', 85: 'EX_EFI_MAX_EDGES_EXCEEDED',
+        86: 'EX_EFI_EMPTY_SOURCE', 87: 'EX_EFI_INVALID_SSN',
+        88: 'EX_EFI_INVALID_QUERY_FORMAT', 89: 'EX_EFI_INVALID_FILTER_SPEC',
+    ]
+    if (code == null) {
+        return null
+    }
+    return names.get(code as Integer, 'EX_GENERAL')
+}
+
+
+def parseEfiError(errorMessage, errorReport, exitStatus) {
+    def pattern = ~/\[EFI_ERROR\s+code=(\d+)\s+name=([A-Z0-9_]+)\]\s*([^\r\n]*)/
+    def parsedCode = exitStatus
+    def parsedName = efiExitCodeName(exitStatus)
+    def userMessage = null
+
+    for (def blob : [errorMessage, errorReport]) {
+        if (!blob) {
+            continue
+        }
+        def matcher = (blob.toString() =~ pattern)
+        if (matcher.find()) {
+            parsedCode = matcher.group(1).toInteger()
+            parsedName = matcher.group(2)
+            userMessage = matcher.group(3)?.trim()
+            break
+        }
+    }
+
+    if (!userMessage && errorMessage) {
+        userMessage = errorMessage.toString().trim()
+    }
+
+    return [
+        task_exit_status: parsedCode,
+        error_code_name: parsedName,
+        user_message: userMessage,
+    ]
+}
+
+
 def writeRunCompletion() {
     // Add the run's final status to the run info file from workflow.onComplete. exitStatus is
     // the failing task's exit code (not the nextflow launcher's), 0 on success, and null for
@@ -270,6 +324,10 @@ def writeRunCompletion() {
         if (!(info instanceof Map)) {
             info = collectRunInfo()
         }
+        def parsedError = workflow.success
+            ? [task_exit_status: 0, error_code_name: 'EX_OK', user_message: null]
+            : parseEfiError(workflow.errorMessage, workflow.errorReport, workflow.exitStatus)
+
         info.putAll([
             success: workflow.success,
             complete_time: workflow.complete?.toString(),
@@ -277,10 +335,26 @@ def writeRunCompletion() {
             cpu_hours: cpuHours(),
             task_counts: taskCounts(),
             exitStatus: workflow.exitStatus,
+            task_exit_status: parsedError.task_exit_status,
+            error_code_name: parsedError.error_code_name,
+            user_message: parsedError.user_message,
             errorMessage: workflow.errorMessage,
             errorReport: workflow.errorReport,
         ])
         writeJsonFile(target, info)
+
+        if (!workflow.success) {
+            def summaryTarget = file("${params.final_output_dir}/error_summary.json")
+            writeJsonFile(summaryTarget, [
+                success: false,
+                script_name: workflow.scriptName,
+                complete_time: workflow.complete?.toString(),
+                task_exit_status: parsedError.task_exit_status,
+                error_code_name: parsedError.error_code_name,
+                user_message: parsedError.user_message,
+                error_message: workflow.errorMessage,
+            ])
+        }
     } catch (Exception e) {
         log.warn "Could not write run completion info: ${e.message}"
     }

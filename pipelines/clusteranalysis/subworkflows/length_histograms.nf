@@ -8,8 +8,8 @@ process MAKE_HISTOGRAMS {
     input:
         tuple val(type), val(id), path(fasta), val(sequence_type)
     output:
-        path("${id}.png")
-        path("${id}_sm.png")
+        path("${id}.png", optional: true)
+        path("${id}_sm.png", optional: true)
 
     script:
     """
