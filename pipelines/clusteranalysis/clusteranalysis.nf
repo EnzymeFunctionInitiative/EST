@@ -1,12 +1,14 @@
 
 include { COLOR_AND_RETRIEVE; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
-include { merge_stats; unzip_ssn } from "../shared/nextflow/util.nf"
+include { merge_stats; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 include { color_ssn } from "../shared/nextflow/color_xgmml.nf"
 include { ALIGN_AND_ANALYZE } from "./subworkflows/msa.nf"
 include { MAKE_HISTOGRAMS } from "./subworkflows/length_histograms.nf"
 include { PREPARE_FASTA } from "./subworkflows/prepare.nf"
 
 workflow {
+    writeRunInfo()
+
     if (params.ssn_input =~ /\.zip$/) {
         raw_ssn_file = unzip_ssn(Channel.value(file(params.ssn_input)))
     } else {
@@ -39,4 +41,8 @@ workflow {
     stats_merge = color_work.cluster_stats.mix(colored_ssn.stats)
     stats_merge.collect().set { files_to_merge }
     final_stats = merge_stats(files_to_merge)
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }

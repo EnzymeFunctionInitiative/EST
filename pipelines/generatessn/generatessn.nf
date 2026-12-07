@@ -1,6 +1,6 @@
 
 include { filter_ids; get_sunburst_data; get_user_filter_file } from "../shared/nextflow/sequence.nf"
-include { memoryBudget; prepareJobName; prepareSsnFilename; merge_stats } from "../shared/nextflow/util.nf"
+include { memoryBudget; prepareJobName; prepareSsnFilename; merge_stats; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 process import_data {
     input:
@@ -301,6 +301,8 @@ process make_repnode_nc_legend {
 }
 
 workflow {
+    writeRunInfo()
+
     // Import data from EST run
     input_data = import_data(params.blast_parquet, params.fasta_file, params.source_ids_file, params.seq_meta_file)
 
@@ -367,4 +369,8 @@ workflow {
 
     // Merge full and repnode SSN stats into one file
     final_stats = merge_stats(full_ssn.stats.mix(final_ids.import_stats, repnode_stats).collect())
+}
+
+workflow.onComplete {
+    writeRunCompletion()
 }
