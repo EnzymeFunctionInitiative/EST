@@ -4,6 +4,9 @@ package EFI::Import::Util;
 use strict;
 use warnings;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
+
 
 sub new {
     my $class = shift;
@@ -11,7 +14,10 @@ sub new {
 
     my $self = {};
     bless $self, $class;
-    $self->{dbh} = $args{dbh} || die "Require dbh (DBI database handle) argument";
+    $self->{dbh} = $args{dbh} || EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require dbh (DBI database handle) argument",
+    );
 
     return $self;
 }

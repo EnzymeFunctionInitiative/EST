@@ -12,6 +12,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations::Fields qw(:all);
 use EFI::Database::Util;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::Sequence::Type qw(:types);
 
 
@@ -35,7 +37,7 @@ sub init {
     my $efiDbh = shift;
     my %args = @_;
 
-    $self->{dbh} = $efiDbh || die "Require efi dbh argument";
+    $self->{dbh} = $efiDbh || EFI::Exception->throw(code => EX_SOFTWARE, message => "Require efi dbh argument");
     $self->{sequence_version} = $config->{sequence_version} // SEQ_UNIPROT;
     $self->{db_util} = new EFI::Database::Util(dbh => $self->{dbh});
 

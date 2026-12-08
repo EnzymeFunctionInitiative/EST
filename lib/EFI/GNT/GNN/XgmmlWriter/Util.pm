@@ -4,13 +4,19 @@ package EFI::GNT::GNN::XgmmlWriter::Util;
 use strict;
 use warnings;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
+
 
 sub new {
     my $class = shift;
     my %args = @_;
 
     my $self = {};
-    $self->{gnt_anno} = $args{gnt_anno} || die "Require EFI::GNT::Annotations gnt_anno arg";
+    $self->{gnt_anno} = $args{gnt_anno} || EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require EFI::GNT::Annotations gnt_anno arg",
+    );
 
     bless($self, $class);
 

@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../"; # Import libs
 
 use EFI::Database::Util;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_USAGE);
 
 
 use constant DOMAIN_NTERMINAL => "n-terminal";
@@ -26,7 +28,7 @@ sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require dbh (DBI database handle) argument" if ($args{domain_family} and not $args{dbh});
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require dbh (DBI database handle) argument") if ($args{domain_family} and not $args{dbh});
 
     my $self = {};
     bless $self, $class;
@@ -35,7 +37,7 @@ sub new {
     $self->{db_util} = new EFI::Database::Util(dbh => $args{dbh});
 
     my $region = getRegion($args{region});
-    die "Invalid region" if not $region;
+    EFI::Exception->throw(code => EX_USAGE, message => "Invalid domain region '" . ($args{region} // "") . "'") if not $region;
     $self->{region} = $region;
 
     return $self;

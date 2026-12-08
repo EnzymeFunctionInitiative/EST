@@ -10,6 +10,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../..";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_DATAERR);
 use EFI::GNT::GND::Schema qw(:schema);
 
 use constant ATTR_QUERY => 1;
@@ -38,11 +40,27 @@ sub new {
 sub load {
     my $self = shift;
     my $dbFile = shift;
-    $self->{dbh} = DBI->connect("DBI:SQLite:dbname=$dbFile", "", "");
-    $self->{dbh}->do("PRAGMA mmap_size = 2000000000;"); # Memory-mapped I/O, bytes
-    $self->{dbh}->do("PRAGMA cache_size = -1000000;"); # Kbytes
-    $self->{dbh}->do("PRAGMA query_only = ON;"); # Tell SQLite to not lock the file
-    die "Unable to connect to database $dbFile" if not $self->{dbh};
+    if (not defined $dbFile or not -f $dbFile) {
+        EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "GND SQLite database file '" . ($dbFile // "") . "' does not exist",
+        );
+    }
+    eval {
+        $self->{dbh} = DBI->connect(
+            "DBI:SQLite:dbname=$dbFile", "", "",
+            { RaiseError => 1, PrintError => 0 },
+        );
+        $self->{dbh}->do("PRAGMA mmap_size = 2000000000;"); # Memory-mapped I/O, bytes
+        $self->{dbh}->do("PRAGMA cache_size = -1000000;"); # Kbytes
+        $self->{dbh}->do("PRAGMA query_only = ON;"); # Tell SQLite to not lock the file
+    };
+    if ($@ || not $self->{dbh}) {
+        EFI::Exception->throw(
+            code    => EX_DATAERR,
+            message => "Unable to open GND SQLite database '$dbFile': " . ($@ || $DBI::errstr || "Unknown error"),
+        );
+    }
 }
 
 

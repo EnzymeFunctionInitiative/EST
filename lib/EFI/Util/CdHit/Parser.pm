@@ -5,6 +5,8 @@ use strict;
 use warnings;
 
 use Exporter qw(import);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT);
 our @EXPORT_OK = qw(parse_cdhit_clstr print_cluster_summary remap_cdhit_clusters);
 
 
@@ -29,7 +31,10 @@ sub remap_cdhit_clusters {
 sub parse_cdhit_clstr {
     my ($file) = @_;
 
-    open(my $fh, '<', $file) or die "Could not open file '$file': $!\n";
+    open(my $fh, '<', $file) or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Could not open CD-HIT cluster file '$file': $!",
+    );
 
     my %cluster_data;
     my $current_cluster = '';

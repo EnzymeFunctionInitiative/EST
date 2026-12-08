@@ -6,6 +6,9 @@ use warnings;
 
 use JSON;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_DATAERR EX_NOINPUT EX_CANTCREAT);
+
 use Exporter qw(import);
 our @EXPORT = qw(save_stats);
 
@@ -17,14 +20,23 @@ sub save_stats {
     my $mergedStats = {};
     if (-f $file) {
         my $json = "";
-        open my $fh, "<", $file or die "Unable to open existing stats file '$file': $!";
+        open my $fh, "<", $file or EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Unable to open existing stats file '$file': $!",
+        );
         while (my $line = <$fh>) {
             chomp $line;
             $json .= $line;
         }
         close $fh;
 
-        $mergedStats = decode_json($json);
+        $mergedStats = eval { decode_json($json) };
+        if ($@) {
+            EFI::Exception->throw(
+                code    => EX_DATAERR,
+                message => "Invalid JSON in existing stats file '$file': $@",
+            );
+        }
         $mergedStats = {} if not $mergedStats;
     }
 
@@ -34,7 +46,10 @@ sub save_stats {
 
     my $json = encode_json($mergedStats);
 
-    open my $fh, ">", $file or die "Unable to write to stats file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to stats file '$file': $!",
+    );
     $fh->print($json);
     close $fh;
 }

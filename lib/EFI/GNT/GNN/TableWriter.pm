@@ -11,6 +11,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../../";
 
 use EFI::Annotations;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_CANTCREAT);
 use EFI::Util::Colors;
 
 use EFI::GNT::GNN::TableWriter::PfamHubs;
@@ -21,8 +23,8 @@ sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require EFI::GNT::GNN::Hubs argument" if not $args{hubs};
-    die "Require EFI::GNT::GNN argument" if not $args{gnn};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require EFI::GNT::GNN::Hubs argument") if not $args{hubs};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require EFI::GNT::GNN argument") if not $args{gnn};
 
     my $self = {};
     bless $self, $class;
@@ -66,14 +68,20 @@ sub saveUnclassifiedIds {
     my $outputDir = shift;
 
     if (not -d $outputDir) {
-        make_path($outputDir) or die "Unable to create unclassified IDs table output directory $outputDir: $!";
+        make_path($outputDir) or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to create unclassified IDs table output directory '$outputDir': $!",
+        );
     }
 
     my @clusterNums = $self->{hubs}->getClusterHubNumbers();
     foreach my $clusterNum (@clusterNums) {
         my $fileName = $clusterNum ? "no_pfam_neighbors_$clusterNum.txt" : "no_pfam_neighbors_singletons.txt";
         my $file = "$outputDir/$fileName";
-        open my $fh, ">", $file or die "Unable to write to unclassified IDs file $file: $!";
+        open my $fh, ">", $file or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to write to unclassified IDs file '$file': $!",
+        );
 
         my $ids = $self->{hubs}->getClusterUnclassified($clusterNum);
         foreach my $id (@$ids) {
@@ -90,7 +98,10 @@ sub saveClusterStatistics {
     my $self = shift;
     my $outputFile = shift;
 
-    open my $fh, ">", $outputFile or die "Unable to write to stats file $outputFile: $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to stats file '$outputFile': $!",
+    );
 
     $fh->print(join("\t", "ClusterNum", "NumQueryableSeq", "TotalNumSeq"), "\n");
 
@@ -139,7 +150,10 @@ sub savePfamCooccurrence {
         }
     }
 
-    open my $fh, ">", $outputFile or die "Unable to write to Pfam cooccurrence file: $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to Pfam cooccurrence file '$outputFile': $!",
+    );
 
     $fh->print(join("\t", "PFAM", @tableCols), "\n");
 
@@ -159,7 +173,10 @@ sub saveIdsWithNoContext {
     my $self = shift;
     my $outputFile = shift;
 
-    open my $fh, ">", $outputFile or die "Unable to write to no-context IDs file: $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to no-context IDs file '$outputFile': $!",
+    );
     $fh->print(join("\t", "UniProt ID", "No Match/No Neighbor"), "\n");
 
     my %ids = map { $_ => 1 } @{ $self->{gnn}->getIdsWithNoData() };
