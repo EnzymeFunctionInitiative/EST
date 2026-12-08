@@ -7,6 +7,8 @@ import math
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator, MultipleLocator, AutoLocator, AutoMinorLocator
 
+from pyEFI.exit_codes import EFICantCreatError
+
 def draw_boxplot(dd, pos, title, xlabel, ylabel, output_filename, output_filetype, dpis=None):
     """
     Render a boxplot-and-whisker plot in EFI style
@@ -156,11 +158,16 @@ def label_and_render_plot(fig, axs, pos, title, xlabel, ylabel, output_filename,
         axs.set_ylim(0, 1)
         axs.text(0.5, 0.5, "No Data Available", ha='center', va='center', fontsize=14, color='gray')
 
-    fig.savefig(f"{output_filename}.{output_filetype}", bbox_inches="tight", dpi=300)
-    axs.grid(False)
+    try:
+        fig.savefig(f"{output_filename}.{output_filetype}", bbox_inches="tight", dpi=300)
+        axs.grid(False)
 
-    if isinstance(dpis, dict):
-        for name, dpi in dpis.items():
-            fig.savefig(f"{output_filename}_{name}.{output_filetype}", bbox_inches="tight", dpi=dpi)
+        if isinstance(dpis, dict):
+            for name, dpi in dpis.items():
+                fig.savefig(f"{output_filename}_{name}.{output_filetype}", bbox_inches="tight", dpi=dpi)
+    except OSError as e:
+        raise EFICantCreatError(
+            f"Unable to save plot '{output_filename}.{output_filetype}': {e}"
+        ) from e
 
 

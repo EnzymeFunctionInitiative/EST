@@ -23,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 import pyhmmer
 
 from . import ConsensusColors
+from .exit_codes import EFIDataError, EFIIOError, EFINoInputError
 
 class BioHMMLogo:
     """
@@ -55,13 +56,13 @@ class BioHMMLogo:
         if method not in ['info_content_all', 'info_content_above', 'score']:
             method = 'info_content_all'
 
-        if not os.path.exists(hmmfile):
-            raise FileNotFoundError(f"{hmmfile} does not exist on disk!\n")
+        if not hmmfile or not os.path.exists(hmmfile):
+            raise EFINoInputError(f"HMM file '{hmmfile}' does not exist on disk")
 
         # Call C wrappers (Stubs in this translation)
         hmm = self._inline_read_hmm(hmmfile)
         if not self._inline_check_map_defined(hmm):
-            raise ValueError(f"{hmmfile} does not appear to have an alignment map (required)")
+            raise EFIDataError(f"{hmmfile} does not appear to have an alignment map (required)")
 
         abc = self._inline_get_abc(hmm)
         alph = self._inline_get_alphabet_string(abc)
@@ -301,7 +302,7 @@ class BioHMMLogo:
                     char, val_str = letter_str.split(':', 1)
                     val = float(val_str)
 
-                    if val > 0.01:
+                    if val > 0.01 and max_height > 0:
                         letter_color = color_map[i][char] if (color_map and alphabet == 'aa') else colors.get(char, '#000000')
                         letter_height = (val / max_height)
                         glyph_height = letter_height * (height - offset)
@@ -423,7 +424,7 @@ class BioHMMLogo:
                     char, val_str = letter_str.split(':', 1)
                     val = float(val_str)
                     
-                    if val > 0.01:
+                    if val > 0.01 and max_height > 0:
                         letter_color = color_map[i][char] if (color_map and alphabet == 'aa') else colors.get(char, '#000000')
                         letter_height = (val / max_height)
                         glyph_height = letter_height * (height - offset)
@@ -475,8 +476,15 @@ class BioHMMLogo:
 
     def _inline_read_hmm(self, hmmfile):
         """Reads the HMM file using PyHMMER and returns the first HMM model."""
-        with pyhmmer.plan7.HMMFile(hmmfile) as f:
-            return next(f)
+        try:
+            with pyhmmer.plan7.HMMFile(hmmfile) as f:
+                return next(f)
+        except StopIteration as e:
+            raise EFIDataError(f"HMM file '{hmmfile}' contains no HMM models") from e
+        except ValueError as e:
+            raise EFIDataError(f"Invalid or corrupt HMM file '{hmmfile}': {e}") from e
+        except OSError as e:
+            raise EFIIOError(f"Unable to read HMM file '{hmmfile}': {e}") from e
 
     def _inline_check_map_defined(self, hmm):
         """Checks if the HMM has an alignment map."""
