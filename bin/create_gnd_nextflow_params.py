@@ -6,6 +6,8 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import EFIError, emit_error
+from pyEFI.fasta_validation import validate_blast_query_file, validate_protein_fasta
 
 NXF_SCRIPT = "pipelines/gnd/gnd.nf"
 
@@ -41,6 +43,14 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
         fail = True
     else:
         args.input_file = os.path.abspath(args.input_file)
+        try:
+            if args.import_mode == "blast":
+                validate_blast_query_file(args.input_file)
+            elif args.import_mode == "fasta":
+                validate_protein_fasta(args.input_file, min_sequences=1)
+        except EFIError as exc:
+            emit_error(exc.exit_code, exc.user_message)
+            raise SystemExit(exc.exit_code) from None
 
     if args.import_mode == "blast":
         if args.import_blast_fasta_db is None:

@@ -10,30 +10,29 @@ use Cwd;
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Annotations::Fields qw(INPUT_SEQ_ID);
-use EFI::Import::Config::Defaults;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT);
+use EFI::Import::Config::Defaults qw(get_default_path);
 use EFI::Options;
+use EFI::Util::FASTA qw(format_sequence validate_blast_query_file);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
+    # Validate single protein sequence (throws 88 if empty/multi-seq, 81 if nucleotide)
+    my $querySeq = validate_blast_query_file($opts->{blast_query_file});
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    open my $outFh, ">>", $opts->{output_sequence_file} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to append to sequence file '$opts->{output_sequence_file}': $!",
+    );
 
+    print $outFh format_sequence(&INPUT_SEQ_ID, $querySeq);
 
-open my $queryFh, "<", $opts->{blast_query_file} or die "Unable to read blast query file $opts->{blast_query_file}: $!";
-open my $outFh, ">>", $opts->{output_sequence_file} or die "Unable to append to sequence file $opts->{output_sequence_file}: $!";
-
-$outFh->print(">" . &INPUT_SEQ_ID, "\n");
-while (my $line = <$queryFh>) {
-    next if $line =~ m/^>/;
-    $outFh->print($line);
-}
-
-close $outFh;
-close $queryFh;
-
-
-
+    close $outFh;
+});
 
 
 sub validateAndProcessOptions {
@@ -47,8 +46,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("output-dir=s", 0, "path to directory containing input files for the EST job", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();

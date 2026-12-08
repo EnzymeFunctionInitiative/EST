@@ -174,6 +174,9 @@ process get_source_ids_blast {
 
     // blast_hits.tab is provided as an output to the user
     """
+    # Validate single protein sequence before expensive blastp database search (exits 81 or 88)
+    perl $projectDir/../shared/import/validate_fasta.pl --fasta "${input_file}" --mode blast_query
+
     blastall \
         -p blastp \
         -i ${input_file} \

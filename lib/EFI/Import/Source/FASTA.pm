@@ -18,6 +18,7 @@ use EFI::Exception;
 use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT);
 
 use EFI::Sequence::Type qw(make_unknown_sequence);
+use EFI::Util::FASTA qw(validate_protein_sequence);
 use EFI::Util::FASTA::Headers;
 
 
@@ -207,6 +208,8 @@ sub parseFasta {
             delete $headerLineMap->{$id};
             delete $meta->{$id};
             $headerCount--;
+        } else {
+            validate_protein_sequence($seq->{$id}, $id);
         }
     }
 
