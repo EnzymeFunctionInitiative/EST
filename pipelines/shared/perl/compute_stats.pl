@@ -7,30 +7,30 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE);
 use EFI::Options;
 use EFI::SSN::Util::ID qw(resolve_mapping parse_cluster_map_file parse_metanode_map_file parse_singletons_file);
 use EFI::Util::FileStats qw(save_stats);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    # Get the map of cluster number to list of IDs
+    my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
 
+    # Get the metanode data (mapping of repnode/UniRef to UniProt)
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
+    my $fullClusterToId = resolve_mapping($clusterToId, $idType, $sourceIdMap);
 
+    my $singletons = parse_singletons_file($opts->{singletons});
 
-# Get the map of cluster number to list of IDs
-my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
-
-# Get the metanode data (mapping of repnode/UniRef to UniProt)
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
-
-my $fullClusterToId = resolve_mapping($clusterToId, $idType, $sourceIdMap);
-
-my $singletons = parse_singletons_file($opts->{singletons});
-
-my $stats = computeStats($opts->{stats}, $clusterToId, $fullClusterToId, $idType, $singletons);
+    my $stats = computeStats($opts->{stats}, $clusterToId, $fullClusterToId, $idType, $singletons);
+});
 
 
 
@@ -104,8 +104,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 1, "path to an output file in JSON format to save statistics to", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

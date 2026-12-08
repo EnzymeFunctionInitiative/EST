@@ -7,34 +7,36 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::SSN::AttributeWriter;
 use EFI::SSN::AttributeWriter::Handler::ColorNode;
 use EFI::Util::FileStats qw(save_stats);
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
+    my $mapping = parseMappingFile($opts->{color_map});
 
 
-my $mapping = parseMappingFile($opts->{color_map});
+    my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
+
+    my $colorHandler = new EFI::SSN::AttributeWriter::Handler::ColorNode(color_map => $mapping, overwrite_fillcolor => $opts->{primary_color});
+    $xwriter->addAttributeHandler($colorHandler);
 
 
-my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
-
-my $colorHandler = new EFI::SSN::AttributeWriter::Handler::ColorNode(color_map => $mapping, overwrite_fillcolor => $opts->{primary_color});
-$xwriter->addAttributeHandler($colorHandler);
+    $xwriter->write();
 
 
-$xwriter->write();
-
-
-if ($opts->{stats}) {
-    my $stats = { file_stats => $xwriter->getStats() };
-    save_stats($opts->{stats}, $stats);
-}
+    if ($opts->{stats}) {
+        my $stats = { file_stats => $xwriter->getStats() };
+        save_stats($opts->{stats}, $stats);
+    }
+});
 
 
 
@@ -49,7 +51,10 @@ if ($opts->{stats}) {
 sub parseMappingFile {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to open mapping file $file: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open mapping file '$file': $!",
+    );
 
     my %data;
     while (my $line = <$fh>) {
@@ -103,8 +108,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 1, "path to file to output SSN statistics to");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -114,8 +123,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --color-map path '$opts->{color_map}'" if not -f $opts->{color_map};
 
     if (@errors) {
-        print $optParser->printHelp(\@errors);
-        exit(1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;

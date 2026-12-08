@@ -7,28 +7,25 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT);
 use EFI::Options;
 use EFI::SSN::Util::ID qw(parse_cluster_num_map parse_cluster_map_file parse_metanode_map_file);
 use EFI::Util::Colors;
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
+    my $colors = new EFI::Util::Colors();
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
 
+    my $clusterColors = computeColorMap($seqSizes, $colors);
 
-
-
-my $colors = new EFI::Util::Colors();
-
-
-my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
-
-
-my $clusterColors = computeColorMap($seqSizes);
-
-saveClusterColorMap($opts->{cluster_color_map}, $clusterColors);
+    saveClusterColorMap($opts->{cluster_color_map}, $clusterColors);
+});
 
 
 
@@ -61,6 +58,7 @@ saveClusterColorMap($opts->{cluster_color_map}, $clusterColors);
 #
 sub computeColorMap {
     my $clusterSize = shift;
+    my $colors = shift;
     # Sort cluster numbers by number
     my @clusterNumbers = sort { $a <=> $b } keys %$clusterSize;
     my %mapping = map { $_ => $colors->getColor($_) } @clusterNumbers;
@@ -81,7 +79,10 @@ sub saveClusterColorMap {
     my $mapFile = shift;
     my $clusterColors = shift;
 
-    open my $fh, ">", $mapFile or die "Unable to write to cluster color map file '$mapFile': $!";
+    open my $fh, ">", $mapFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to cluster color map file '$mapFile': $!",
+    );
 
     my @clusters = sort { $a <=> $b } keys %$clusterColors;
     foreach my $cnum (@clusters) {
@@ -102,8 +103,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("cluster-color-map=s", 1, "path to output file mapping cluster number (sequence count) to a color", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

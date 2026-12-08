@@ -7,6 +7,8 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::SSN::AttributeWriter;
 use EFI::SSN::AttributeWriter::Handler::Color;
@@ -15,37 +17,35 @@ use EFI::Util::Colors;
 use EFI::Util::FileStats qw(save_stats);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my $colors = new EFI::Util::Colors(color_file => $opts->{cluster_color_map});
+    my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
+    my $clusterSizes = {seq => $seqSizes, node => $nodeSizes};
+    my ($clusterMapBySize, $clusterMapByNode) = parse_cluster_map_file($opts->{cluster_map});
 
 
+    my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{ssn}, output_file => $opts->{color_ssn});
 
 
-my $colors = new EFI::Util::Colors(color_file => $opts->{cluster_color_map});
-my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
-my $clusterSizes = {seq => $seqSizes, node => $nodeSizes};
-my ($clusterMapBySize, $clusterMapByNode) = parse_cluster_map_file($opts->{cluster_map});
+    my $colorHandler = new EFI::SSN::AttributeWriter::Handler::Color(cluster_map => {seq => $clusterMapBySize, node => $clusterMapByNode}, cluster_sizes => $clusterSizes, colors => $colors);
+    $xwriter->addAttributeHandler($colorHandler);
 
 
-my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{ssn}, output_file => $opts->{color_ssn});
+    $xwriter->write();
 
 
-my $colorHandler = new EFI::SSN::AttributeWriter::Handler::Color(cluster_map => {seq => $clusterMapBySize, node => $clusterMapByNode}, cluster_sizes => $clusterSizes, colors => $colors);
-$xwriter->addAttributeHandler($colorHandler);
+    my $stats = $xwriter->getStats();
+    my ($filename) = keys %$stats;
 
-
-$xwriter->write();
-
-
-my $stats = $xwriter->getStats();
-my ($filename) = keys %$stats;
-
-if ($filename) {
-    my %stats = ( file_stats => { color_ssn => $stats->{$filename} } );
-    save_stats($opts->{stats}, \%stats) if $opts->{stats};
-}
+    if ($filename) {
+        my %stats = ( file_stats => { color_ssn => $stats->{$filename} } );
+        save_stats($opts->{stats}, \%stats) if $opts->{stats};
+    }
+});
 
 
 
@@ -78,8 +78,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 0, "path to file to output SSN statistics to");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -91,8 +95,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --cluster-color-map path '$opts->{cluster_color_map}'" if not -f $opts->{cluster_color_map};
 
     if (@errors) {
-        print $optParser->printHelp(\@errors);
-        exit(1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;
