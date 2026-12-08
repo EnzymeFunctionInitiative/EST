@@ -5,6 +5,8 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import EFIError, emit_error
+from pyEFI.filter_validation import validate_filter_specs
 
 NXF_SCRIPT = "pipelines/generatessn/generatessn.nf"
 
@@ -98,6 +100,13 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
         fail = True
     else:
         args = validated_args
+
+    if args.filter:
+        try:
+            validate_filter_specs(args.filter)
+        except EFIError as exc:
+            emit_error(exc.exit_code, exc.user_message)
+            raise SystemExit(exc.exit_code) from None
 
     # Need to store this as 'sequence_filter' because 'filter' is a reserved keyword in some
     # contexts and can't be used in a function definition

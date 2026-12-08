@@ -8,6 +8,7 @@ import os
 import shared_args
 from pyEFI.exit_codes import EFIError, ExitCode, emit_error
 from pyEFI.fasta_validation import validate_blast_query_file, validate_protein_fasta
+from pyEFI.filter_validation import validate_filter_specs
 
 NXF_SCRIPT = "pipelines/est/est.nf"
 
@@ -105,6 +106,14 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     if args.import_mode == "family" and not args.families:
         print(f"Family mode requires --families argument")
         fail = True
+
+    # Validate filter specifications early (exits 89 on invalid taxonomy filter spec, 66 on missing file)
+    if args.filter:
+        try:
+            validate_filter_specs(args.filter)
+        except EFIError as exc:
+            emit_error(exc.exit_code, exc.user_message)
+            raise SystemExit(exc.exit_code) from None
 
     # Need to store this as 'sequence_filter' because 'filter' is a reserved keyword in some
     # contexts and can't be used in a function definition

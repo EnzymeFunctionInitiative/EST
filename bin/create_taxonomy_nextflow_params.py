@@ -8,6 +8,7 @@ import os
 import shared_args
 from pyEFI.exit_codes import EFIError, emit_error
 from pyEFI.fasta_validation import validate_protein_fasta
+from pyEFI.filter_validation import validate_filter_specs
 
 NXF_SCRIPT = "pipelines/taxonomy/taxonomy.nf"
 
@@ -75,6 +76,13 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     if args.import_mode == "family" and not args.families:
         print(f"Family mode requires --families argument")
         fail = True
+
+    if args.filter:
+        try:
+            validate_filter_specs(args.filter)
+        except EFIError as exc:
+            emit_error(exc.exit_code, exc.user_message)
+            raise SystemExit(exc.exit_code) from None
 
     args.sequence_filter = args.filter
     del args.filter
