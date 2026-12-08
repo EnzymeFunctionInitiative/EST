@@ -42,7 +42,7 @@ workflow {
     writeRunInfo()
 
     // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-    source_data = GET_SOURCE_IDS()
+    source_data = GET_SOURCE_IDS(1)
 
     user_filter_file = get_user_filter_file()
 

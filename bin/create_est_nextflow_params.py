@@ -6,6 +6,8 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import EFIError, ExitCode, emit_error
+from pyEFI.fasta_validation import validate_fasta_min_sequences
 
 NXF_SCRIPT = "pipelines/est/est.nf"
 
@@ -85,6 +87,12 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
         fail = True
     elif args.input_file:
         args.input_file = os.path.abspath(args.input_file)
+        if args.import_mode == "fasta" and not args.families:
+            try:
+                validate_fasta_min_sequences(args.input_file, min_sequences=2)
+            except EFIError as exc:
+                emit_error(exc.exit_code, exc.user_message)
+                raise SystemExit(exc.exit_code) from None
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)

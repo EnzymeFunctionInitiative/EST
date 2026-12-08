@@ -15,15 +15,15 @@ process cat_fasta_files {
         $cat_cmd
         perl $projectDir/import/append_blast_query.pl --blast-query-file ${input_file} --output-sequence-file all_sequences.fasta
 
-        # Stop Nextflow here if the file is empty (i.e. no sequences were found)
-        [ -s all_sequences.fasta ] || { echo "ERROR: No sequences found after retrieval and merge."; exit 1; }
+        # Enforce at least 2 sequences before all-by-all BLAST
+        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences 2 --mode ${params.import_mode}
         """
     } else {
         """
         $cat_cmd
 
-        # Stop Nextflow here if the file is empty (i.e. no sequences were found)
-        [ -s all_sequences.fasta ] || { echo "ERROR: No sequences found after retrieval and merge."; exit 1; }
+        # Enforce at least 2 sequences before all-by-all BLAST
+        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences 2 --mode ${params.import_mode}
         """
     }
 }
@@ -59,7 +59,7 @@ process import_fasta {
 workflow IMPORT_AND_FILTER {
     main:
         // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-        source_data = GET_SOURCE_IDS()
+        source_data = GET_SOURCE_IDS(2)
 
         user_filter_file = get_user_filter_file()
 

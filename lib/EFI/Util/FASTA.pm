@@ -6,7 +6,16 @@ use warnings;
 
 use Exporter qw(import);
 
-our @EXPORT_OK = qw(format_sequence sanitize_sequence read_fasta_file);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_EFI_FASTA_SINGLE_SEQ EX_EFI_EMPTY_SOURCE);
+
+our @EXPORT_OK = qw(
+    format_sequence
+    sanitize_sequence
+    read_fasta_file
+    count_distinct_fasta_sequences
+    validate_fasta_min_sequences
+);
 
 
 
@@ -57,7 +66,10 @@ sub read_fasta_file {
     my $seqId = "";
     my $sequences = {};
 
-    open my $fh, "<", $filePath or die "Unable to read FASTA file '$filePath': $!";
+    open my $fh, "<", $filePath or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read FASTA file '$filePath': $!",
+    );
 
     while (my $line = <$fh>) {
         chomp $line;
@@ -71,6 +83,93 @@ sub read_fasta_file {
     close $fh;
 
     return $sequences;
+}
+
+
+sub _normalize_fasta_header_key {
+    my ($header, $index) = @_;
+    $header //= "";
+    $header =~ s/^\s+|\s+$//g;
+    my ($token) = split /\s+/, $header;
+    return "__anon_$index" unless defined $token && length($token);
+    if ($token =~ /^(?:sp|tr)\|([A-Za-z0-9_-]+)\|/) {
+        return uc($1);
+    }
+    return $token;
+}
+
+
+sub count_distinct_fasta_sequences {
+    my ($filePath) = @_;
+
+    open my $fh, "<", $filePath or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read FASTA file '$filePath': $!",
+    );
+
+    my %distinct;
+    my $curHeader;
+    my $curSeq = "";
+    my $sawHeader = 0;
+    my $idx = 0;
+
+    while (my $line = <$fh>) {
+        $line =~ s/[\r\n]+$//;
+        next if $line =~ /^\s*$/;
+        if ($line =~ /^>(.*)$/) {
+            if (defined $curHeader && length($curSeq)) {
+                my $key = _normalize_fasta_header_key($curHeader, $idx);
+                $distinct{$key} = $curSeq;
+            }
+            $curHeader = $1;
+            $curSeq = "";
+            $sawHeader = 1;
+            $idx++;
+        } else {
+            if (!$sawHeader) {
+                $curHeader = "";
+                $sawHeader = 1;
+                $idx++;
+            }
+            (my $cleaned = uc($line)) =~ s/[\s\-\.]//g;
+            $curSeq .= $cleaned;
+        }
+    }
+    close $fh;
+
+    if (defined $curHeader && length($curSeq)) {
+        my $key = _normalize_fasta_header_key($curHeader, $idx);
+        $distinct{$key} = $curSeq;
+    }
+
+    return scalar keys %distinct;
+}
+
+
+sub validate_fasta_min_sequences {
+    my ($filePath, $minSeqs) = @_;
+    $minSeqs //= 2;
+
+    my $count = count_distinct_fasta_sequences($filePath);
+    if ($count < $minSeqs) {
+        if ($minSeqs >= 2) {
+            my $msg = $count == 1
+                ? "Your FASTA file contains only 1 non-empty distinct sequence. Option C (FASTA) requires at least 2 protein sequences to build a Sequence Similarity Network. To generate an SSN from a single sequence, please use Option A (Sequence BLAST)."
+                : "Your FASTA file contains $count non-empty distinct sequences. Option C (FASTA) requires at least $minSeqs protein sequences to build a Sequence Similarity Network.";
+            EFI::Exception->throw(
+                code         => EX_EFI_FASTA_SINGLE_SEQ,
+                message      => $msg,
+                user_message => $msg,
+            );
+        }
+        EFI::Exception->throw(
+            code         => EX_EFI_EMPTY_SOURCE,
+            message      => "Your FASTA file contains no non-empty sequences.",
+            user_message => "Your FASTA file contains no non-empty sequences.",
+        );
+    }
+
+    return $count;
 }
 
 

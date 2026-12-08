@@ -3,6 +3,11 @@
 import argparse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 import os
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 SCRIPT_NAME = "run_nextflow.sh"
 PARAMS_NAME = "params.yml"
