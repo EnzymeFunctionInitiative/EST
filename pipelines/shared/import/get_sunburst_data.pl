@@ -8,59 +8,67 @@ use JSON;
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Database;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT);
 use EFI::Import::Config::Sunburst;
 use EFI::Sequence::Collection;
 use EFI::Sunburst::Data;
 
 
-my $optionParser = new EFI::Import::Config::Sunburst();
-my ($status, $help) = $optionParser->validateOptions();
-if ($help) {
-    print "$help\n";
-    exit(not $status); # if error, status is 0, so exit non zero to indicate to shell that there was a problem
-}
-my $opts = $optionParser->getOptions();
+run_cli(sub {
+    my $optionParser = new EFI::Import::Config::Sunburst();
+    my ($status, $help) = $optionParser->validateOptions();
+    if ($help) {
+        if ($status) {
+            print "$help\n";
+            exit(EX_OK);
+        }
+        print STDERR "$help\n";
+        exit(EX_USAGE);
+    }
+    my $opts = $optionParser->getOptions();
 
 
-my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $opts->{efi_db});
-my $dbh = $efiDb->getHandle();
+    my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $opts->{efi_db});
+    my $dbh = $efiDb->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => $efiDb->getErrorCode(),
+            message => "Error connecting to database '$opts->{efi_db}': " . $efiDb->getError(),
+        );
+    }
 
 
-my $seqData = new EFI::Sequence::Collection();
-$seqData->load($opts->{sequence_meta_file}, $opts->{accession_table_file});
+    my $seqData = new EFI::Sequence::Collection();
+    $seqData->load($opts->{sequence_meta_file}, $opts->{accession_table_file});
 
 
-my $creator = new EFI::Sunburst::Data(dbh => $dbh);
+    my $creator = new EFI::Sunburst::Data(dbh => $dbh);
 
-my ($sbData) = $creator->getSunburstTaxonomy($seqData);
-
-
-saveToJson($sbData, $opts->{sunburst_data_file}, $opts->{sunburst_stats_file});
+    my ($sbData) = $creator->getSunburstTaxonomy($seqData);
 
 
-
-
-
-
-
-
-
-
+    saveToJson($sbData, $opts->{sunburst_data_file}, $opts->{sunburst_stats_file}, $opts->{pretty_print});
+});
 
 
 sub saveToJson {
     my $data = shift;
     my $outputFile = shift;
     my $statsFile = shift;
+    my $prettyPrint = shift;
 
     $data = {
         data => $data,
     };
 
-    open my $fh, ">", $outputFile;
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Cannot write sunburst data file '$outputFile': $!",
+    );
 
     my $json = JSON->new->canonical(1);
-    if ($opts->{pretty_print}) {
+    if ($prettyPrint) {
         $fh->print($json->pretty->encode($data));
     } else {
         $fh->print($json->encode($data));
@@ -69,15 +77,18 @@ sub saveToJson {
     close $fh;
 
     if ($statsFile) {
-        open my $fh, ">", $statsFile or die "Cannot open $statsFile: $!";
+        open my $sfh, ">", $statsFile or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Cannot write sunburst stats file '$statsFile': $!",
+        );
         my $out = {
             num_sunburst_ids => $data->{data}->{nq},
             num_sunburst_species => $data->{data}->{ns},
         };
 
-        $fh->print($json->pretty->encode($out));
+        $sfh->print($json->pretty->encode($out));
 
-        close $fh;
+        close $sfh;
     }
 
 }
