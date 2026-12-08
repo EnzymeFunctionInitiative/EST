@@ -6,7 +6,7 @@ import json
 import os
 
 import shared_args
-from pyEFI.exit_codes import EFIError, emit_error
+from pyEFI.exit_codes import EFIError, ExitCode, emit_error
 from pyEFI.fasta_validation import validate_blast_query_file, validate_protein_fasta
 
 NXF_SCRIPT = "pipelines/gnd/gnd.nf"
@@ -57,11 +57,11 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
             print(f"When --import-mode is blast, --import-blast-fasta-db must be specified")
             fail = True
     
-    if args.nb_size and (
+    if args.nb_size is not None and (
         args.nb_size < 1 or args.nb_size > 20
     ):
-        print(f"Invalid value for --nb-size ({args.nb_size}).")
-        fail = True
+        emit_error(ExitCode.EX_USAGE, f"Invalid value for --nb-size ({args.nb_size}); must be between 1 and 20.")
+        raise SystemExit(int(ExitCode.EX_USAGE))
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)

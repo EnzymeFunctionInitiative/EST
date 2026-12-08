@@ -11,6 +11,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../.."; # Global libs
 
 use EFI::Data::LengthHistogram;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_UNAVAILABLE EX_SOFTWARE EX_CANTCREAT EX_IOERR);
 use EFI::Util::FASTA qw(format_sequence);
 
 
@@ -22,7 +24,10 @@ sub new {
     bless($self, $class);
 
     $self->{batch_size} = 500; # How many IDs to provide to the FASTA command since we divide up into chunks
-    $self->{fasta_db} = $args{fasta_db} // die "Fatal error: unable to set up database: missing fasta db arg";
+    $self->{fasta_db} = $args{fasta_db} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Fatal error: unable to set up database: missing fasta db arg",
+    );
 
     return $self;
 }
@@ -41,13 +46,28 @@ sub getSequences {
     my ($tempIdFile, $domains, $allInputIds) = $self->parseIdFile($idFile);
 
     my @parms = ("fastacmd", "-d", $self->{fasta_db}, "-i", $tempIdFile, "-o", $tempFasta);
+    my $exitStatus = 0;
     my ($fastacmdOutput, $fastaErr) = capture {
-        system(@parms);
+        $exitStatus = system(@parms);
     };
 
-    if (not -e $tempFasta) {
-        STDERR->print($fastaErr);
-        return -1;
+    if ($exitStatus == -1) {
+        unlink($tempIdFile) if -e $tempIdFile;
+        EFI::Exception->throw(
+            code    => EX_UNAVAILABLE,
+            message => "Failed to execute 'fastacmd': $!",
+        );
+    }
+
+    if ($exitStatus != 0 || not -e $tempFasta) {
+        my $rc = $exitStatus >> 8;
+        unlink($tempFasta) if -e $tempFasta;
+        unlink($tempIdFile) if -e $tempIdFile;
+        chomp($fastaErr) if defined $fastaErr;
+        EFI::Exception->throw(
+            code    => EX_IOERR,
+            message => "fastacmd failed (exit $rc) for database '$self->{fasta_db}': " . ($fastaErr || "no output generated"),
+        );
     }
 
     my $processedIds = $self->convertSequences($tempFasta, $fastaFile, keys %$domainIdMap ? $domainIdMap : $domains, $userSequences);
@@ -67,8 +87,14 @@ sub parseIdFile {
 
     my $tempIdFile = "$idFile.tmp";
 
-    open my $in, "<", $idFile or die "Unable to read input ID file '$idFile': $!";
-    open my $out, ">", $tempIdFile or die "Unable to write to temp ID file '$tempIdFile': $!";
+    open my $in, "<", $idFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read input ID file '$idFile': $!",
+    );
+    open my $out, ">", $tempIdFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to temp ID file '$tempIdFile': $!",
+    );
 
     my $domains = {};
     my %ids;
@@ -99,7 +125,10 @@ sub writeUserSequences {
     my $processedIds = shift;
     my $userSequences = shift;
 
-    open my $out, ">>", $fastaFile or die "Unable to append to $fastaFile fasta file: $!";
+    open my $out, ">>", $fastaFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to append to '$fastaFile' fasta file: $!",
+    );
 
     foreach my $id (sort keys %$allInputIds) {
         if (not exists $processedIds->{$id} and $userSequences->{$id}) {
@@ -119,7 +148,10 @@ sub convertSequences {
     my $domains = shift;
     my $userSequences = shift;
 
-    open my $in, "<", $input or die "Unable to read $input fasta file: $!";
+    open my $in, "<", $input or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read '$input' fasta file: $!",
+    );
 
     my %data;
     my $curId = "";
@@ -135,7 +167,10 @@ sub convertSequences {
 
     close $in;
 
-    open my $out, ">", $output or die "Unable to write to $output fasta file: $!";
+    open my $out, ">", $output or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to '$output' fasta file: $!",
+    );
 
     my %processedIds;
 

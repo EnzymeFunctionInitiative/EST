@@ -6,6 +6,7 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import ExitCode, emit_error
 
 NXF_SCRIPT = "pipelines/gnt/gnt.nf"
 
@@ -40,17 +41,17 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
         print(f"FASTA database '{args.fasta_db}' not found")
         fail = True
 
-    if args.nb_size and (
+    if args.nb_size is not None and (
         args.nb_size < 1 or args.nb_size > 20
     ):
-        print(f"Invalid value for --nb-size ({args.nb_size}).")
-        fail = True
+        emit_error(ExitCode.EX_USAGE, f"Invalid value for --nb-size ({args.nb_size}); must be between 1 and 20.")
+        raise SystemExit(int(ExitCode.EX_USAGE))
 
-    if args.cooc_threshold and (
+    if args.cooc_threshold is not None and (
         args.cooc_threshold < 0 or args.cooc_threshold > 1
     ):
-        print(f"Invalid value for --cooc-threshold ({args.cooc_threshold}).")
-        fail = True
+        emit_error(ExitCode.EX_USAGE, f"Invalid value for --cooc-threshold ({args.cooc_threshold}); must be between 0.0 and 1.0.")
+        raise SystemExit(int(ExitCode.EX_USAGE))
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)

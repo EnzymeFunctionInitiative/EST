@@ -83,6 +83,9 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
             args.import_blast_fasta_db = os.path.abspath(args.fasta_db)
 
     # Handle a sequence-specifying input file for BLAST, ACCESSION, and FASTA input modes
+    if args.import_mode in ("blast", "fasta", "accessions") and not args.input_file:
+        emit_error(ExitCode.EX_USAGE, f"Import mode '{args.import_mode}' requires --input-file")
+        raise SystemExit(int(ExitCode.EX_USAGE))
     if args.input_file and not os.path.exists(args.input_file):
         print(f"Input file for sequence importing '{args.input_file}' does not exist")
         fail = True

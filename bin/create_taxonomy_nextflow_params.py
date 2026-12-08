@@ -6,7 +6,7 @@ import json
 import os
 
 import shared_args
-from pyEFI.exit_codes import EFIError, emit_error
+from pyEFI.exit_codes import EFIError, ExitCode, emit_error
 from pyEFI.fasta_validation import validate_protein_fasta
 from pyEFI.filter_validation import validate_filter_specs
 
@@ -55,7 +55,10 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
         print(f"FASTA database '{args.fasta_db}' not found")
         fail = True
 
-    # Handle a sequence-specifying input file for BLAST, ACCESSION, and FASTA input modes
+    # Handle a sequence-specifying input file for ACCESSION and FASTA input modes
+    if args.import_mode in ("fasta", "accessions") and not args.input_file:
+        emit_error(ExitCode.EX_USAGE, f"Import mode '{args.import_mode}' requires --input-file")
+        raise SystemExit(int(ExitCode.EX_USAGE))
     if args.input_file and not os.path.exists(args.input_file):
         print(f"Input file for sequence importing '{args.input_file}' does not exist")
         fail = True

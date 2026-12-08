@@ -10,6 +10,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../../"; # Import libs
 use parent qw(EFI::Import::Source);
 
 use EFI::Annotations::Fields qw(:source :annotations);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT EX_EFI_EMPTY_SOURCE);
 use EFI::Import::Domains;
 use EFI::Util::FASTA::Headers;
 
@@ -87,7 +89,10 @@ sub hasUnmatchedIds {
 sub saveUnmatchedIds {
     my $self = shift;
     my $file = shift;
-    open my $fh, ">", $file or die "Unable to write to unmatched ID list file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to unmatched ID list file '$file': $!",
+    );
     map { $fh->print("$_\n"); } @{ $self->{unmatched_ids} };
     close $fh;
 }
@@ -110,7 +115,10 @@ sub parseAccessions {
 
     ###print("Parsing accession file $self->{acc_file}\n");
 
-    open my $afh, "<", $self->{acc_file} or die "Unable to open user accession file $self->{acc_file}: $!";
+    open my $afh, "<", $self->{acc_file} or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open user accession file '$self->{acc_file}': $!",
+    );
 
     # Read the case where we have a mac file (CR \r only); we read in the entire file and then split.
     my $delim = $/;
@@ -119,6 +127,14 @@ sub parseAccessions {
     $/ = $delim;
 
     close $afh;
+
+    if (not defined $line or $line =~ /^\s*$/) {
+        EFI::Exception->throw(
+            code         => EX_EFI_EMPTY_SOURCE,
+            message      => "Input accession file '$self->{acc_file}' is empty.",
+            user_message => "Your accession ID file contains no accession IDs. Please provide valid UniProt or database accession IDs.",
+        );
+    }
 
     my %rawIds;
 
