@@ -1,10 +1,25 @@
-
 import argparse
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from collections import Counter
+import os
 import re
 import sys
-from typing import Iterator, Tuple, TextIO, Set, List
+from typing import List, Set
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from Bio.SeqIO.FastaIO import SimpleFastaParser
+
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFIIOError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
+
 
 def parse_file(input_file: str, target_col: int, has_header_line: bool = True) -> Set[str]:
     """
@@ -29,7 +44,10 @@ def parse_file(input_file: str, target_col: int, has_header_line: bool = True) -
     try:
         with open(input_file, 'r') as fh:
             if has_header_line:
-                next(fh)
+                try:
+                    next(fh)
+                except StopIteration as e:
+                    raise EFIDataError(f"Input ID file '{input_file}' is empty (missing header line)") from e
             for line in fh:
                 # remove empty white spaces, including empty tab-separated columns
                 parts = line.rstrip().split('\t')
@@ -41,14 +59,16 @@ def parse_file(input_file: str, target_col: int, has_header_line: bool = True) -
                 # if an uniprot-level accession ID is from an unknown source (e.g.
                 # user-uploaded sequence from FASTA or BLAST input paths), include that
                 # id in the id list.
-                elif parts[0].startswith("ZZ"):
+                elif parts and parts[0].startswith("ZZ"):
                     ids.add(parts[0].strip())
 
-    except FileNotFoundError:
-        print(f"Error: input ID file not found at '{input_file}'", file=sys.stderr)
-        sys.exit(1)
+    except FileNotFoundError as e:
+        raise EFINoInputError(f"Input ID file not found at '{input_file}'") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read input ID file '{input_file}': {e}") from e
 
     return ids
+
 
 def parse_accession_table(accession_table: str, seq_type: str) -> Set[str]:
     """
@@ -68,9 +88,12 @@ def parse_accession_table(accession_table: str, seq_type: str) -> Set[str]:
         Set of sequence IDs (strings)
     """
     col_map = {'uniprot': 0, 'uniref90': 1, 'uniref50': 2}
+    if seq_type not in col_map:
+        raise EFIUsageError(f"Unknown sequence type '{seq_type}'")
     target_col = col_map[seq_type]
 
     return parse_file(accession_table, target_col, True)
+
 
 def compute_sequence_lengths(fasta_file: str, valid_ids: Set[str] = None) -> List[int]:
     """
@@ -102,19 +125,21 @@ def compute_sequence_lengths(fasta_file: str, valid_ids: Set[str] = None) -> Lis
                 # EST pipeline was based of a BLAST input).
                 if parsed_id.startswith(('ZZ', 'ZINPUT')):
                     include_sequence = True
-                
+
                 # Include if the ID is in our set of valid IDs.
-                elif valid_ids == None or parsed_id in valid_ids:
+                elif valid_ids is None or parsed_id in valid_ids:
                     include_sequence = True
 
                 if include_sequence:
                     sequence_lengths.append(len(sequence))
 
-    except FileNotFoundError:
-        print(f"Error: FASTA file not found at '{fasta_file}'", file=sys.stderr)
-        sys.exit(1)
+    except FileNotFoundError as e:
+        raise EFINoInputError(f"FASTA file not found at '{fasta_file}'") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read FASTA file '{fasta_file}': {e}") from e
 
     return sequence_lengths
+
 
 def load_length_mapping(length_mapping_file: str, valid_ids: Set[str] = None) -> List[int]:
     """
@@ -137,16 +162,30 @@ def load_length_mapping(length_mapping_file: str, valid_ids: Set[str] = None) ->
     sequence_lengths = []
     try:
         with open(length_mapping_file, 'r') as fh:
-            for line in fh:
-                parts = line.strip().split('\t')
-                if valid_ids == None or parts[0].split(":")[0] in valid_ids:
-                    sequence_lengths.append(parts[1])
+            for line_no, raw_line in enumerate(fh, start=1):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                parts = line.split('\t')
+                if len(parts) < 2:
+                    raise EFIDataError(
+                        f"Malformed row at line {line_no} in length mapping file '{length_mapping_file}': expected 2 tab-separated columns"
+                    )
+                if valid_ids is None or parts[0].split(":")[0] in valid_ids:
+                    try:
+                        sequence_lengths.append(int(parts[1]))
+                    except ValueError as e:
+                        raise EFIDataError(
+                            f"Invalid integer length '{parts[1]}' at line {line_no} in '{length_mapping_file}'"
+                        ) from e
 
-    except FileNotFoundError:
-        print(f"Error: length mapping file not found at '{length_mapping_file}'", file=sys.stderr)
-        sys.exit(1)
+    except FileNotFoundError as e:
+        raise EFINoInputError(f"Length mapping file not found at '{length_mapping_file}'") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read length mapping file '{length_mapping_file}': {e}") from e
 
     return sequence_lengths
+
 
 def get_sequence_lengths(accession_table: str, fasta_file: str, length_mapping_file: str, seq_type: str = None) -> List[int]:
     """
@@ -180,8 +219,11 @@ def get_sequence_lengths(accession_table: str, fasta_file: str, length_mapping_f
         sequence_lengths = compute_sequence_lengths(fasta_file, valid_ids)
     elif length_mapping_file:
         sequence_lengths = load_length_mapping(length_mapping_file, valid_ids)
+    else:
+        raise EFIUsageError("Require either --fasta-file or --length-mapping-file as input arguments")
 
     return sequence_lengths
+
 
 def compute_histogram(sequence_lengths: List[int], output_file: str, seq_type: str = None):
     """
@@ -205,18 +247,25 @@ def compute_histogram(sequence_lengths: List[int], output_file: str, seq_type: s
     if not sequence_lengths:
         print(f"Warning: No sequences were selected for histogram generation{seq_type_str}. Output will be empty.", file=sys.stderr)
 
-    length_counts = Counter(int(length) for length in sequence_lengths)
+    try:
+        length_counts = Counter(int(length) for length in sequence_lengths)
+    except (ValueError, TypeError) as e:
+        raise EFIDataError(f"Invalid sequence length value: {e}") from e
 
-    with open(output_file, 'w') as f_out:
-        f_out.write("length\tcount\n")
-        # Sort by length for a clean output file
-        for length, count in sorted(length_counts.items()):
-            f_out.write(f"{length}\t{count}\n")
-    
+    try:
+        with open(output_file, 'w') as f_out:
+            f_out.write("length\tcount\n")
+            # Sort by length for a clean output file
+            for length, count in sorted(length_counts.items()):
+                f_out.write(f"{length}\t{count}\n")
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to write histogram output '{output_file}': {e}") from e
+
     print(f"Successfully wrote histogram{seq_type_str} to '{output_file}'")
 
 
-if __name__ == '__main__':
+@run_cli
+def main():
     parser = argparse.ArgumentParser(description="Compute a length histogram for sequences in a FASTA file.")
     parser.add_argument('--fasta-file', required=False, help="Path to the input FASTA file.")
     parser.add_argument('--length-mapping-file', required=False, help="Path to the file mapping IDs to lengths.")
@@ -227,9 +276,13 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     if not args.fasta_file and not args.length_mapping_file:
-        print(f"Error: require either --fasta-file or --length-mapping-file as input arguments; neither found", file=sys.stderr)
-        sys.exit(1)
+        raise EFIUsageError("Require either --fasta-file or --length-mapping-file as input arguments; neither found")
 
     sequence_lengths = get_sequence_lengths(args.accession_table, args.fasta_file, args.length_mapping_file, args.seq_type)
 
     compute_histogram(sequence_lengths, args.output_file, args.seq_type)
+
+
+if __name__ == '__main__':
+    main()
+

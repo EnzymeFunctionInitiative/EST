@@ -29,12 +29,24 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 """
 
-from __future__ import print_function # PYTHON 2.7+ REQUIRED 
-import os
-import sys
+from __future__ import print_function # PYTHON 2.7+ REQUIRED
 import argparse
 import csv
+import os
 import re
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFIIOError,
+    EFINoInputError,
+    run_cli,
+)
 
 #-------------------------------------------------------------------------------
 # description
@@ -122,14 +134,19 @@ def get_args( ):
 # utilities and file i/o
 #-------------------------------------------------------------------------------
 
-def try_open( path, *args ):
-    """ open and fail gracefully """
-    fh = None
+def try_open( path, mode="r", *args ):
+    """ open and fail with structured EFIError """
+    is_write = any(m in mode for m in ("w", "a", "x", "+"))
     try:
-        fh = open( path, *args )
-    except:
-        sys.exit( "Unable to open: %s, please check the path" % ( path ) )
-    return fh
+        return open( path, mode, *args )
+    except FileNotFoundError as e:
+        if is_write:
+            raise EFICantCreatError( f"Unable to create output file '{path}': {e}" ) from e
+        raise EFINoInputError( f"Unable to open input file '{path}': file not found" ) from e
+    except OSError as e:
+        if is_write:
+            raise EFICantCreatError( f"Unable to write output file '{path}': {e}" ) from e
+        raise EFIIOError( f"Unable to open '{path}': {e}" ) from e
 
 def read_lines( fh, headers=True, dialect="excel" ):
     for row in csv.reader( fh, dialect=dialect ):
@@ -141,10 +158,16 @@ def read_lines( fh, headers=True, dialect="excel" ):
 def read_dict( fh, kdex=0, vdex=1, multivalue=False,
                headers=False, func=None, dialect="excel" ):
     d = {}
-    for row in read_lines( fh, headers=headers, dialect=dialect ):
-        key = row[kdex]
-        val = row[vdex]
-        val = val if func is None else func( val )
+    path_name = getattr( fh, "name", "<stream>" )
+    for line_no, row in enumerate( read_lines( fh, headers=headers, dialect=dialect ), start=1 ):
+        if not row:
+            continue
+        try:
+            key = row[kdex]
+            val = row[vdex]
+            val = val if func is None else func( val )
+        except (IndexError, ValueError) as e:
+            raise EFIDataError( f"Malformed row {line_no} in '{path_name}': {e}" ) from e
         if not multivalue:
             d[key] = val
         else:
@@ -153,13 +176,15 @@ def read_dict( fh, kdex=0, vdex=1, multivalue=False,
 
 def strat_sort( k ):
     key = k.split( c_delim )
-    if key[0] == c_na:
-        key[0] = 0
-    elif "S" not in key[0]:
-        key[0] = int( key[0] )
-    else:
-        key[0] = int( key[0][1:] ) + 1e9 # hack to put singletons at the end
-    #key[0] = 0 if key[0] == c_na else int( key[0] )
+    try:
+        if key[0] == c_na:
+            key[0] = 0
+        elif "S" not in key[0]:
+            key[0] = int( key[0] )
+        else:
+            key[0] = int( key[0][1:] ) + 1e9 # hack to put singletons at the end
+    except ValueError as e:
+        raise EFIDataError( f"Invalid cluster key '{k}' in ShortBRED merge: {e}" ) from e
     return key
 
 def write_nested_dict( dd, path, missing=0 ):
@@ -168,17 +193,20 @@ def write_nested_dict( dd, path, missing=0 ):
     for c, cdict in dd.items( ):
         rowheads.update( cdict )
     rowheads = sorted( rowheads, key=lambda x: strat_sort( x ) )
-    with try_open( path, "w" ) as fh:
-        print( "\t".join( ["Feature \ Sample"] + colheads ), file=fh )
-        for r in rowheads:
-            outline = []
-            for c in colheads:
-                outline.append( dd[c].get( r, missing ) )
-            outline = [r] + ["%.6g" % k for k in outline]
-            print( "\t".join( outline ), file=fh )
+    try:
+        with try_open( path, "w" ) as fh:
+            print( "\t".join( [r"Feature \ Sample"] + colheads ), file=fh )
+            for r in rowheads:
+                outline = []
+                for c in colheads:
+                    outline.append( dd[c].get( r, missing ) )
+                outline = [r] + ["%.6g" % k for k in outline]
+                print( "\t".join( outline ), file=fh )
+    except OSError as e:
+        raise EFICantCreatError( f"Unable to write output file '{path}': {e}" ) from e
 
 def clean_acc( acc ):
-    if re.search( "^(>)?[a-z]{2}\|", acc ):
+    if re.search( r"^(>)?[a-z]{2}\|", acc ):
         acc = acc.split( c_delim )[1]
     return acc
 
@@ -186,16 +214,19 @@ def clean_acc( acc ):
 # main
 #-------------------------------------------------------------------------------
 
+@run_cli
 def main( ):
     args = get_args()
     # load cluster mapping
-    cmap = read_dict( try_open( args.clusters_file ), kdex=1, vdex=0, dialect="excel-tab" )
+    with try_open( args.clusters_file ) as fh:
+        cmap = read_dict( fh, kdex=1, vdex=0, dialect="excel-tab" )
     # load shortbred outputs
     dd = {}
     for p in args.shortbred_outputs:
         name = os.path.split( p )[1].split( "." )[0]
-        sdict = read_dict( try_open( p ), headers=True,
-                           func=float, dialect="excel-tab" )
+        with try_open( p ) as fh:
+            sdict = read_dict( fh, headers=True,
+                               func=float, dialect="excel-tab" )
         # rebuild dict with clean acc
         sdict = {clean_acc( k ): v for k, v in sdict.items( )}
         # update keys with cluster numbers
@@ -203,8 +234,8 @@ def main( ):
         dd[name] = sdict
     # genome-size-normalize?
     if args.genome_size_normalize is not None:
-        sizes = read_dict( try_open( args.genome_size_normalize ),
-                           func=float, dialect="excel-tab" )
+        with try_open( args.genome_size_normalize ) as fh:
+            sizes = read_dict( fh, func=float, dialect="excel-tab" )
         for name, sdict in dd.items( ):
             if name in sizes:
                 ags = sizes[name]
@@ -228,7 +259,10 @@ def main( ):
     for name, sdict in dd.items( ):
         cdict = {}
         for k, v in sdict.items( ):
-            cluster, protein = k.split( c_delim )
+            parts = k.split( c_delim, 1 )
+            if len( parts ) != 2:
+                raise EFIDataError( f"Malformed stratified key '{k}'" )
+            cluster, _protein = parts
             cdict[cluster] = cdict.get( cluster, 0 ) + v
         dd[name] = cdict
     # write out the clusters file
