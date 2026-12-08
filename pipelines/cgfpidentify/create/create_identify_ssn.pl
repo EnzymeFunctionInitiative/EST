@@ -6,6 +6,8 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::SSN::AttributeWriter;
 use EFI::SSN::AttributeWriter::Handler::ShortBredMarker;
@@ -13,25 +15,26 @@ use EFI::SSN::Util::ID qw(parse_metanode_map_file);
 use EFI::Util::ShortBRED qw(parse_shortbred_cdhit_table);
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
+    my $cdhitData = parse_shortbred_cdhit_table($opts->{cdhit_table});
 
-my $cdhitData = parse_shortbred_cdhit_table($opts->{cdhit_table});
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
-
-my $markerData = parseMarkerData($opts->{marker_file});
-
-
-my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
-
-my $handler = new EFI::SSN::AttributeWriter::Handler::ShortBredMarker(marker_data => $markerData, metanode_map => $sourceIdMap, cdhit => $cdhitData);
-$xwriter->addAttributeHandler($handler);
+    my $markerData = parseMarkerData($opts->{marker_file});
 
 
-$xwriter->write();
+    my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
+
+    my $handler = new EFI::SSN::AttributeWriter::Handler::ShortBredMarker(marker_data => $markerData, metanode_map => $sourceIdMap, cdhit => $cdhitData);
+    $xwriter->addAttributeHandler($handler);
+
+
+    $xwriter->write();
+});
 
 
 
@@ -57,7 +60,10 @@ $xwriter->write();
 sub parseMarkerData {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read marker data file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read marker data file '$file': $!",
+    );
 
     my $markerData = {};
     while (my $line = <$fh>) {
@@ -95,8 +101,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("title=s", 1, "SSN title to save");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -105,8 +115,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --input path '$opts->{input}'" if not -f $opts->{input};
 
     if (@errors) {
-        print $optParser->printHelp(\@errors);
-        exit(1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;

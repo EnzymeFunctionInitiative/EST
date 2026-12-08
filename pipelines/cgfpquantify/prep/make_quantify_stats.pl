@@ -7,25 +7,25 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::Util::FileStats qw(save_stats);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my $numConsensusWithHits = computeHits($opts->{protein_abundance});
 
+    my $stats = {
+        num_cons_seq_with_hits => $numConsensusWithHits,
+    };
 
-
-
-my $numConsensusWithHits = computeHits($opts->{protein_abundance});
-
-my $stats = {
-    num_cons_seq_with_hits => $numConsensusWithHits,
-};
-
-save_stats($opts->{stats}, $stats);
+    save_stats($opts->{stats}, $stats);
+});
 
 
 
@@ -47,7 +47,10 @@ save_stats($opts->{stats}, $stats);
 sub computeHits {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read file '$file': $!",
+    );
 
     my $count = 0;
     while (my $line = <$fh>) {
@@ -74,8 +77,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 1, "path to an output file in JSON format to save statistics to", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();
