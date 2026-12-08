@@ -1,11 +1,16 @@
-
 import argparse
 import os
-import re
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from pyEFI.exit_codes import EFICantCreatError, EFINoInputError, run_cli
 
 
 def get_args() -> argparse.ArgumentParser:
@@ -135,25 +140,37 @@ def remove_self_alignments(
     print("Done removing self-alignments from the blast output file.")
 
 
-if __name__ == "__main__":
+@run_cli
+def main():
     args = get_args()
 
-    os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    if not os.path.isfile(args.condensed_blast):
+        raise EFINoInputError(f"Condensed BLAST Parquet file '{args.condensed_blast}' does not exist")
+
+    try:
+        os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to create DuckDB temp directory '{args.duckdb_temp_dir}': {e}") from e
 
     # Connect to the duckdb in-memory database
     conn = connect_duckdb(
-        memory_limit = args.duckdb_memory_limit,
-        temp_dir = args.duckdb_temp_dir,
-        n_threads = args.duckdb_n_threads
+        memory_limit=args.duckdb_memory_limit,
+        temp_dir=args.duckdb_temp_dir,
+        n_threads=args.duckdb_n_threads
     )
 
-    # process the condensed blast result file along with CD-HIT cluster database
-    remove_self_alignments(
-        conn,
-        args.condensed_blast,
-        args.output_file
-    )
+    try:
+        # process the condensed blast result file along with CD-HIT cluster database
+        remove_self_alignments(
+            conn,
+            args.condensed_blast,
+            args.output_file
+        )
+    finally:
+        close_duckdb(conn)
 
-    close_duckdb(conn)
+
+if __name__ == "__main__":
+    main()
 
 

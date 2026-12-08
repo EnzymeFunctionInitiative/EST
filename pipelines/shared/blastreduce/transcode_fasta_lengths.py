@@ -1,7 +1,14 @@
 import argparse
 import os
+import sys
 
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from pyEFI.exit_codes import EFINoInputError, run_cli
 from pyEFI.transcode import fasta_to_parquet
+
 
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
@@ -9,18 +16,20 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=str, required=True, help="Output filename for transcoded FASTA")
     return parser
 
+
 def check_args(args: argparse.Namespace) -> argparse.Namespace:
-    fail = False
     if not os.path.exists(args.fasta):
-        print(f"FASTA file '{args.fasta}' does not exist")
-        fail = True
+        raise EFINoInputError(f"FASTA file '{args.fasta}' does not exist")
+    args.fasta = os.path.abspath(args.fasta)
+    return args
 
-    if fail:
-        exit(1)
-    else:
-        args.fasta = os.path.abspath(args.fasta)
-        return args
 
-if __name__ == '__main__':
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     print(fasta_to_parquet(args.fasta, args.output))
+
+
+if __name__ == '__main__':
+    main()
+

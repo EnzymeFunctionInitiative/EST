@@ -1,9 +1,21 @@
 import argparse
-import matplotlib.pyplot as plt
-import matplotlib as mpl
 import os
-from pyEFI.nb_conn_colormap import get_nb_conn_colormap
 import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFIIOError,
+    EFINoInputError,
+    run_cli,
+)
+from pyEFI.nb_conn_colormap import get_nb_conn_colormap
 
 def parse_args() -> argparse.Namespace:
     """
@@ -22,9 +34,9 @@ def parse_args() -> argparse.Namespace:
 
     args = parser.parse_args()
 
-    # Remove from args if the file path is not valid
+    # Validate input file exists if specified
     if args.input_file and not os.path.isfile(args.input_file):
-        args.input_file = None
+        raise EFINoInputError(f"Input file '{args.input_file}' does not exist")
 
     return args
 
@@ -47,32 +59,42 @@ def update_min_max_from_file(args: argparse.Namespace):
     new_max = float('-inf')
     found_min_max = False
 
-    with open(args.input_file, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
+    try:
+        with open(args.input_file, 'r') as f:
+            for line_no, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
 
-            parts = line.split('\t')
-            k = parts[0]
-            v = parts[1:]
+                parts = line.split('\t')
+                k = parts[0]
+                v = parts[1:]
 
-            # Check for the _META row to get the global min and max, avoiding scanning the file;
-            # otherwise compute from data
-            if k == "_META" and len(v) >= 4:
-                min_val = float(v[1] if v[0] == "min" else v[3])
-                max_val = float(v[3] if v[2] == "max" else v[1])
-                found_min_max = True
-                break
+                # Check for the _META row to get the global min and max, avoiding scanning the file;
+                # otherwise compute from data
+                if k == "_META" and len(v) >= 4:
+                    try:
+                        min_val = float(v[1] if v[0] == "min" else v[3])
+                        max_val = float(v[3] if v[2] == "max" else v[1])
+                    except ValueError as e:
+                        raise EFIDataError(
+                            f"Invalid _META numeric values in '{args.input_file}' at line {line_no}: {e}"
+                        ) from e
+                    found_min_max = True
+                    break
 
-            # Check if the second column (v[0]) is numeric to find min/max dynamically
-            if v:
-                try:
-                    val = float(v[0])
-                    new_min = min(new_min, val)
-                    new_max = max(new_max, val)
-                except ValueError:
-                    pass
+                # Check if the second column (v[0]) is numeric to find min/max dynamically
+                if v:
+                    try:
+                        val = float(v[0])
+                        new_min = min(new_min, val)
+                        new_max = max(new_max, val)
+                    except ValueError:
+                        pass
+    except FileNotFoundError as e:
+        raise EFINoInputError(f"Input file '{args.input_file}' does not exist") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read input file '{args.input_file}': {e}") from e
 
     if not found_min_max:
         if new_min != float("inf"):
@@ -112,8 +134,12 @@ def plot_color_ramp(args: argparse.Namespace):
         ax.text(0.5, 0.5, "No connectivity found",
                 ha="center", va="center", fontsize=14, color="gray")
 
-        plt.savefig(args.output_file, bbox_inches="tight")
-        plt.close(fig)
+        try:
+            plt.savefig(args.output_file, bbox_inches="tight")
+        except OSError as e:
+            raise EFICantCreatError(f"Unable to save color ramp '{args.output_file}': {e}") from e
+        finally:
+            plt.close(fig)
 
         print(f"Successfully wrote empty graph file to {args.output_file}")
         return
@@ -125,7 +151,7 @@ def plot_color_ramp(args: argparse.Namespace):
         # Ensure that the input color map is one of the standard matplotlib color maps
         try:
             cmap = plt.get_cmap(args.matplotlib_colormap)
-        except:
+        except ValueError:
             # Use custom EFI mapping if the color map was invalid
             cmap = get_nb_conn_colormap()
     else:
@@ -145,11 +171,22 @@ def plot_color_ramp(args: argparse.Namespace):
     plt.subplots_adjust(bottom=0.45, top=0.85, left=0.03, right=0.97)
 
     # Save the output
-    plt.savefig(args.output_file, bbox_inches='tight')
+    try:
+        plt.savefig(args.output_file, bbox_inches='tight')
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to save color ramp '{args.output_file}': {e}") from e
+    finally:
+        plt.close(fig)
     print(f"Successfully wrote {args.output_file}")
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = parse_args()
     if args.input_file:
         update_min_max_from_file(args)
     plot_color_ramp(args)
+
+
+if __name__ == "__main__":
+    main()
