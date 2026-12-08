@@ -6,7 +6,12 @@ import json
 import os
 
 import shared_args
-from pyEFI.exit_codes import EFIError, ExitCode, emit_error
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
 from pyEFI.fasta_validation import validate_blast_query_file, validate_protein_fasta
 from pyEFI.filter_validation import validate_filter_specs
 
@@ -60,18 +65,11 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     Test file path and rewrite them to be absolute. Ensures target directory
     exists and is empty. Modifies ``args`` parameter
     """
-    fail = False
-
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if len(glob.glob(f"{args.fasta_db}.*")) == 0:
-        print(f"FASTA database '{args.fasta_db}' not found")
-        fail = True
+        raise EFINoInputError(f"FASTA database '{args.fasta_db}' not found")
 
     # Import mode-specific tests
     if args.import_mode == "blast":
@@ -84,22 +82,16 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
 
     # Handle a sequence-specifying input file for BLAST, ACCESSION, and FASTA input modes
     if args.import_mode in ("blast", "fasta", "accessions") and not args.input_file:
-        emit_error(ExitCode.EX_USAGE, f"Import mode '{args.import_mode}' requires --input-file")
-        raise SystemExit(int(ExitCode.EX_USAGE))
+        raise EFIUsageError(f"Import mode '{args.import_mode}' requires --input-file")
     if args.input_file and not os.path.exists(args.input_file):
-        print(f"Input file for sequence importing '{args.input_file}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Input file for sequence importing '{args.input_file}' does not exist")
     elif args.input_file:
         args.input_file = os.path.abspath(args.input_file)
-        try:
-            if args.import_mode == "fasta":
-                min_seqs = 1 if args.families else 2
-                validate_protein_fasta(args.input_file, min_sequences=min_seqs)
-            elif args.import_mode == "blast":
-                validate_blast_query_file(args.input_file)
-        except EFIError as exc:
-            emit_error(exc.exit_code, exc.user_message)
-            raise SystemExit(exc.exit_code) from None
+        if args.import_mode == "fasta":
+            min_seqs = 1 if args.families else 2
+            validate_protein_fasta(args.input_file, min_sequences=min_seqs)
+        elif args.import_mode == "blast":
+            validate_blast_query_file(args.input_file)
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
@@ -107,28 +99,19 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     # Can't validate in the argparse library because --family can be used in modes other family
     # and in that case it is optional; when mode is family then it is required so we validate here
     if args.import_mode == "family" and not args.families:
-        print(f"Family mode requires --families argument")
-        fail = True
+        raise EFIUsageError("Family mode requires --families argument")
 
     # Validate filter specifications early (exits 89 on invalid taxonomy filter spec, 66 on missing file)
     if args.filter:
-        try:
-            validate_filter_specs(args.filter)
-        except EFIError as exc:
-            emit_error(exc.exit_code, exc.user_message)
-            raise SystemExit(exc.exit_code) from None
+        validate_filter_specs(args.filter)
 
     # Need to store this as 'sequence_filter' because 'filter' is a reserved keyword in some
     # contexts and can't be used in a function definition
     args.sequence_filter = args.filter
     del args.filter
 
-    if fail:
-        print("Failed to render params template")
-        exit(1)
-    else:
-        args.fasta_db = os.path.abspath(args.fasta_db)
-        return args
+    args.fasta_db = os.path.abspath(args.fasta_db)
+    return args
 
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Render params.yml for EST nextflow pipeline", add_help=False)
@@ -191,13 +174,22 @@ def render_params(output_dir, import_mode, sequence_version, job_id, efi_config,
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

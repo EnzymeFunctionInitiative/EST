@@ -5,7 +5,13 @@ import json
 import os
 
 import shared_args
-from pyEFI.exit_codes import EFIError, emit_error
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFINoInputError,
+    EFINoPermError,
+    run_cli,
+)
 from pyEFI.filter_validation import validate_filter_specs
 
 NXF_SCRIPT = "pipelines/generatessn/generatessn.nf"
@@ -51,15 +57,14 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     Test file path and rewrite them to be absolute. Ensures target directory
     exists and is empty. Modifies ``args`` parameter
     """
-    fail = False
-
     if args.mode == "auto":
         if not os.path.exists(args.est_output_dir):
-            print(f"EST output directory '{args.est_output_dir}' does not exist, failed to render params file")
-            exit(1)
+            raise EFINoInputError(
+                f"EST output directory '{args.est_output_dir}' does not exist, failed to render params file"
+            )
         args.blast_parquet = os.path.join(args.est_output_dir, "1.out.parquet")
         args.fasta_file = os.path.join(args.est_output_dir, "all_sequences.fasta")
-        args.output_dir = os.path.join(args.est_output_dir, f"ssn")
+        args.output_dir = os.path.join(args.est_output_dir, "ssn")
         args.seq_meta_file = os.path.join(args.est_output_dir, "sequence_metadata.tab")
         args.source_ids_file = os.path.join(args.est_output_dir, "accession_table.tab")
         parameter_file = os.path.join(args.est_output_dir, "params.yml")
@@ -71,42 +76,40 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
                 #TODO: figure out how to get this from the EST run
                 args.db_version = 1
                 args.job_id = params["job_id"]
-        except (FileNotFoundError, PermissionError) as e:
-            print(f"Could not open parameter file '{parameter_file}': {e.strerror}")
-            fail = True
+        except FileNotFoundError as e:
+            raise EFINoInputError(
+                f"Could not open parameter file '{parameter_file}': {e.strerror}"
+            ) from e
+        except PermissionError as e:
+            raise EFINoPermError(
+                f"Permission denied opening parameter file '{parameter_file}': {e.strerror}"
+            ) from e
+        except json.JSONDecodeError as e:
+            raise EFIDataError(
+                f"Corrupt or invalid JSON in parameter file '{parameter_file}': {e}"
+            ) from e
         except KeyError as e:
-            print(f"Failed to find key '{e.args}' in params file '{parameter_file}'")
-            fail = True
+            raise EFIDataError(
+                f"Failed to find key {e} in params file '{parameter_file}'"
+            ) from e
 
     if not os.path.exists(args.blast_parquet):
-        print(f"BLAST Parquet '{args.blast_parquet}' does not exist")
-        fail = True
+        raise EFINoInputError(f"BLAST Parquet '{args.blast_parquet}' does not exist")
 
     if not os.path.exists(args.fasta_file):
-        print(f"FASTA file '{args.fasta_file}' does not exist")
-        fail = True
+        raise EFINoInputError(f"FASTA file '{args.fasta_file}' does not exist")
 
     if not os.path.exists(args.seq_meta_file):
-        print(f"Sequence metadata file '{args.seq_meta_file}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Sequence metadata file '{args.seq_meta_file}' does not exist")
 
     if not os.path.exists(args.source_ids_file):
-        print(f"Source accession IDs table file '{args.source_ids_file}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Source accession IDs table file '{args.source_ids_file}' does not exist")
 
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if args.filter:
-        try:
-            validate_filter_specs(args.filter)
-        except EFIError as exc:
-            emit_error(exc.exit_code, exc.user_message)
-            raise SystemExit(exc.exit_code) from None
+        validate_filter_specs(args.filter)
 
     # Need to store this as 'sequence_filter' because 'filter' is a reserved keyword in some
     # contexts and can't be used in a function definition
@@ -116,15 +119,11 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
 
-    if fail:
-        print("Failed to render params template")
-        exit(1)
-    else:
-        args.blast_parquet = os.path.abspath(args.blast_parquet)
-        args.fasta_file = os.path.abspath(args.fasta_file)
-        args.seq_meta_file = os.path.abspath(args.seq_meta_file)
-        args.source_ids_file = os.path.abspath(args.source_ids_file)
-        return args
+    args.blast_parquet = os.path.abspath(args.blast_parquet)
+    args.fasta_file = os.path.abspath(args.fasta_file)
+    args.seq_meta_file = os.path.abspath(args.seq_meta_file)
+    args.source_ids_file = os.path.abspath(args.source_ids_file)
+    return args
 
 def create_parser():
     parser = argparse.ArgumentParser(description="Render params.yml for SSN nextflow pipeline")
@@ -164,13 +163,22 @@ def render_params(blast_parquet, fasta_file, source_ids_file, seq_meta_file, out
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

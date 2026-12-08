@@ -6,7 +6,12 @@ import json
 import os
 
 import shared_args
-from pyEFI.exit_codes import EFIError, ExitCode, emit_error
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
 from pyEFI.fasta_validation import validate_blast_query_file, validate_protein_fasta
 
 NXF_SCRIPT = "pipelines/gnd/gnd.nf"
@@ -29,48 +34,30 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     """
     Test file paths and rewrite them to be absolute
     """
-    fail = False
-
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if not os.path.exists(args.input_file):
-        print(f"Input file '{args.input_file}' does not exist")
-        fail = True
-    else:
-        args.input_file = os.path.abspath(args.input_file)
-        try:
-            if args.import_mode == "blast":
-                validate_blast_query_file(args.input_file)
-            elif args.import_mode == "fasta":
-                validate_protein_fasta(args.input_file, min_sequences=1)
-        except EFIError as exc:
-            emit_error(exc.exit_code, exc.user_message)
-            raise SystemExit(exc.exit_code) from None
+        raise EFINoInputError(f"Input file '{args.input_file}' does not exist")
 
+    args.input_file = os.path.abspath(args.input_file)
     if args.import_mode == "blast":
-        if args.import_blast_fasta_db is None:
-            print(f"When --import-mode is blast, --import-blast-fasta-db must be specified")
-            fail = True
-    
+        validate_blast_query_file(args.input_file)
+    elif args.import_mode == "fasta":
+        validate_protein_fasta(args.input_file, min_sequences=1)
+
+    if args.import_mode == "blast" and args.import_blast_fasta_db is None:
+        raise EFIUsageError("When --import-mode is blast, --import-blast-fasta-db must be specified")
+
     if args.nb_size is not None and (
         args.nb_size < 1 or args.nb_size > 20
     ):
-        emit_error(ExitCode.EX_USAGE, f"Invalid value for --nb-size ({args.nb_size}); must be between 1 and 20.")
-        raise SystemExit(int(ExitCode.EX_USAGE))
+        raise EFIUsageError(f"Invalid value for --nb-size ({args.nb_size}); must be between 1 and 20.")
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
 
-    if fail:
-        print("Failed to render params template")
-        exit(1)
-    else:
-        return args
+    return args
     
 def create_parser():
     parser = argparse.ArgumentParser(description="Render params.yml for GND nextflow pipeline")
@@ -101,13 +88,22 @@ def render_params(import_mode, input_file, efi_config, efi_db, output_dir,
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 
