@@ -204,6 +204,66 @@ process all_by_all_diamond {
     """
 }
 
+process all_by_all_mmseqs2 {
+    label 'TASK_axa'
+
+    cpus params.blastp_threads
+    memory params.blastp_memory_limit
+
+    input:
+        tuple val(fid), path(mmseqs_db_files), val(mmseqs_db_name), path(frac)
+
+    output:
+        tuple val(fid), path("${frac}.tab.sorted.parquet")
+
+    script:
+    def max_hits = resolveAllByAllMaxHits()
+    def extra_args = params.all_by_all_extra_args ?: ""
+    def mmseqs_mem_mb = memoryBudget(task.memory).toMega()
+    def split_mem_flag = mmseqs_mem_mb >= 2048 ? "--split-memory-limit ${mmseqs_mem_mb}M" : ""
+    """
+    # run MMseqs2 to get similarity metrics in 12-column BLAST tabular format
+    MMSEQS_TMP="mmseqs_tmp_${task.index}"
+    mkdir -p "\${MMSEQS_TMP}"
+    mmseqs createdb ${frac} query_db
+    mmseqs search \
+        query_db \
+        ${mmseqs_db_name} \
+        result_db \
+        "\${MMSEQS_TMP}" \
+        -e ${params.blast_evalue} \
+        --max-seqs ${max_hits} \
+        --threads ${task.cpus} \
+        -a \
+        ${split_mem_flag} \
+        ${extra_args}
+    mmseqs convertalis \
+        query_db \
+        ${mmseqs_db_name} \
+        result_db \
+        ${frac}.tab \
+        --format-output "query,target,pident,alnlen,mismatch,gapopen,qstart,qend,tstart,tend,evalue,bits" \
+        --threads ${task.cpus}
+    rm -Rf "\${MMSEQS_TMP}" query_db* result_db*
+
+    # transcode to parquet for speed, creates frac.tab.parquet
+    python $projectDir/../shared/axa_blast/transcode_blast.py --blast-output ${frac}.tab
+
+    # in each row, ensure that qseqid < sseqid lexicographically
+    DUCKDB_TEMP="${params.duckdb_temp_dir}/duckdb-${task.index}-"\$(date +%s)
+    python $projectDir/../shared/axa_blast/render_prereduce_sql_template.py \
+        --blast-output ${frac}.tab.parquet \
+        --sql-template $projectDir/../shared/templates/prereduce-template.sql \
+        --output-file ${frac}.tab.sorted.parquet \
+        --duckdb-memory-limit "${memoryBudget(task.memory).toMega()}MiB" \
+        --duckdb-n-threads ${task.cpus} \
+        --duckdb-temp-dir \${DUCKDB_TEMP} \
+        --sql-output-file prereduce.sql
+    duckdb < prereduce.sql
+    rm -Rf \${DUCKDB_TEMP}
+    """
+}
+
 process blastreduce_old {
     label 'APP_duckdb'
 
@@ -336,6 +396,19 @@ process create_diamond_db {
         --in ${fasta_file} \
         --db database.dmnd \
         --threads ${task.cpus}
+    """
+}
+
+process create_mmseqs2_db {
+    input:
+        tuple val(fid), path(fasta_file)
+
+    output:
+        tuple val(fid), path("mmseqs_db*"), val("mmseqs_db")
+
+    script:
+    """
+    mmseqs createdb ${fasta_file} mmseqs_db
     """
 }
 
