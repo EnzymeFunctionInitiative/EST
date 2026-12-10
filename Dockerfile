@@ -93,6 +93,12 @@ RUN mkdir -p /opt/diamond && \
     rm /opt/diamond/diamond.tar.gz
 ENV PATH="${PATH}:/opt/diamond"
 
+# install MMseqs2 (20-ae60e)
+RUN curl -fL -o /opt/mmseqs.tar.gz https://github.com/soedinglab/MMseqs2/releases/download/20-ae60e/mmseqs-linux-avx2.tar.gz && \
+    tar xzf /opt/mmseqs.tar.gz -C /opt && \
+    rm /opt/mmseqs.tar.gz
+ENV PATH="${PATH}:/opt/mmseqs/bin"
+
 RUN mkdir -p /opt/shortbred && \
     git clone https://github.com/EnzymeFunctionInitiative/shortbred-src.git /opt/shortbred
 ENV PATH="${PATH}:/opt/shortbred"
