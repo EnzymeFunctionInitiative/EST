@@ -1,0 +1,11 @@
+# Exclude everything not needed by Dockerfile to keep build context small
+# and avoid busting Docker layer caches on transient local artifacts.
+*
+
+!cpanfile
+!requirements.txt
+!lib/pyEFI/
+lib/pyEFI/build/
+lib/pyEFI/*.egg-info/
+lib/pyEFI/**/__pycache__/
+lib/pyEFI/**/*.pyc
