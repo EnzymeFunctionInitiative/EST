@@ -1,6 +1,70 @@
 include { memoryBudget } from "./util.nf"
 
 
+def normalizeAllByAllEngine(raw_engine) {
+    def value = (raw_engine == null ? "blast" : raw_engine.toString()).trim().toLowerCase()
+    switch (value) {
+        case "blast":
+            return "blast"
+        case "blast+":
+        case "blastplus":
+            return "blast+"
+        case "diamond":
+            return "diamond"
+        case "mmseqs2":
+            return "mmseqs2"
+        default:
+            error "Invalid params.all_by_all_engine '${raw_engine}'. Supported values are: 'blast', 'blast+' (or 'blastplus'), 'diamond', 'mmseqs2'."
+    }
+}
+
+
+def resolveDiamondSensitivityFlag(raw_sensitivity) {
+    def value = (raw_sensitivity == null ? "default" : raw_sensitivity.toString()).trim().toLowerCase()
+    if (value == "" || value == "default") {
+        return ""
+    }
+    def allowed = [
+        "faster",
+        "fast",
+        "mid-sensitive",
+        "sensitive",
+        "more-sensitive",
+        "very-sensitive",
+        "ultra-sensitive",
+    ]
+    if (!(value in allowed)) {
+        error "Invalid params.all_by_all_sensitivity '${raw_sensitivity}'. Supported values are: 'default', ${allowed.collect { "'${it}'" }.join(', ')}."
+    }
+    return "--${value}"
+}
+
+
+def resolveAllByAllMaxHits() {
+    def default_max_hits = 1000000
+    def max_hits_param = params.all_by_all_max_hits
+    def legacy_param = params.blast_num_matches
+    def resolved
+    if (max_hits_param != null && max_hits_param.toString().toLong() != default_max_hits) {
+        resolved = max_hits_param
+    } else if (legacy_param != null && legacy_param.toString().toLong() != default_max_hits) {
+        resolved = legacy_param
+    } else {
+        resolved = max_hits_param != null ? max_hits_param : (legacy_param != null ? legacy_param : default_max_hits)
+    }
+    def parsed
+    try {
+        parsed = resolved.toString().toLong()
+    } catch (NumberFormatException e) {
+        error "Invalid max hits value '${resolved}': must be a positive integer."
+    }
+    if (parsed < 1) {
+        error "Invalid max hits value '${resolved}': must be >= 1."
+    }
+    return parsed
+}
+
+
 process all_by_all_blast {
     label 'TASK_axa'
 
@@ -14,6 +78,8 @@ process all_by_all_blast {
         tuple val(fid), path("${frac}.tab.sorted.parquet")
 
     script:
+    def max_hits = resolveAllByAllMaxHits()
+    def extra_args = params.all_by_all_extra_args ?: ""
     """
     # run blast to get similarity metrics
     blastall \
@@ -22,8 +88,10 @@ process all_by_all_blast {
         -d $blast_db_name \
         -m 8 \
         -e ${params.blast_evalue} \
-        -b ${params.blast_num_matches} \
+        -b ${max_hits} \
+        -v ${max_hits} \
         -a ${task.cpus} \
+        ${extra_args} \
         -o ${frac}.tab
 
     # transcode to parquet for speed, creates frac.tab.parquet
