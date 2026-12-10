@@ -112,6 +112,51 @@ process all_by_all_blast {
     """
 }
 
+process all_by_all_blastplus {
+    label 'TASK_axa'
+
+    cpus params.blastp_threads
+    memory params.blastp_memory_limit
+
+    input:
+        tuple val(fid), path(blast_db_files), val(blast_db_name), path(frac)
+
+    output:
+        tuple val(fid), path("${frac}.tab.sorted.parquet")
+
+    script:
+    def max_hits = resolveAllByAllMaxHits()
+    def extra_args = params.all_by_all_extra_args ?: ""
+    """
+    # run BLAST+ to get similarity metrics in 12-column BLAST tabular format
+    blastp \
+        -query ${frac} \
+        -db ${blast_db_name} \
+        -outfmt "6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore" \
+        -evalue ${params.blast_evalue} \
+        -max_target_seqs ${max_hits} \
+        -num_threads ${task.cpus} \
+        ${extra_args} \
+        -out ${frac}.tab
+
+    # transcode to parquet for speed, creates frac.tab.parquet
+    python $projectDir/../shared/axa_blast/transcode_blast.py --blast-output ${frac}.tab
+
+    # in each row, ensure that qseqid < sseqid lexicographically
+    DUCKDB_TEMP="${params.duckdb_temp_dir}/duckdb-${task.index}-"\$(date +%s)
+    python $projectDir/../shared/axa_blast/render_prereduce_sql_template.py \
+        --blast-output ${frac}.tab.parquet \
+        --sql-template $projectDir/../shared/templates/prereduce-template.sql \
+        --output-file ${frac}.tab.sorted.parquet \
+        --duckdb-memory-limit "${memoryBudget(task.memory).toMega()}MiB" \
+        --duckdb-n-threads ${task.cpus} \
+        --duckdb-temp-dir \${DUCKDB_TEMP} \
+        --sql-output-file prereduce.sql
+    duckdb < prereduce.sql
+    rm -Rf \${DUCKDB_TEMP}
+    """
+}
+
 process blastreduce_old {
     label 'APP_duckdb'
 
@@ -212,6 +257,22 @@ process create_blast_db {
         -i $fasta_file \
         -n database \
         -p T -o T
+    """
+}
+
+process create_blastplus_db {
+    input:
+        tuple val(fid), path(fasta_file)
+
+    output:
+        tuple val(fid), path("database_blastplus.*"), val("database_blastplus")
+
+    script:
+    """
+    makeblastdb \
+        -in ${fasta_file} \
+        -dbtype prot \
+        -out database_blastplus
     """
 }
 
