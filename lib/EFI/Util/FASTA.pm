@@ -114,7 +114,7 @@ sub _normalize_fasta_header_key {
 
 
 sub count_distinct_fasta_sequences {
-    my ($filePath) = @_;
+    my ($filePath, $maxCount) = @_;
 
     open my $fh, "<", $filePath or EFI::Exception->throw(
         code    => EX_NOINPUT,
@@ -122,39 +122,33 @@ sub count_distinct_fasta_sequences {
     );
 
     my %distinct;
-    my $curHeader;
-    my $curSeq = "";
+    my $curKey;
     my $sawHeader = 0;
     my $idx = 0;
+    my $hasLimit = defined($maxCount) && $maxCount > 0;
 
     while (my $line = <$fh>) {
         $line =~ s/[\r\n]+$//;
         next if $line =~ /^\s*$/;
         if ($line =~ /^>(.*)$/) {
-            if (defined $curHeader && length($curSeq)) {
-                my $key = _normalize_fasta_header_key($curHeader, $idx);
-                $distinct{$key} = $curSeq;
-            }
-            $curHeader = $1;
-            $curSeq = "";
-            $sawHeader = 1;
             $idx++;
+            $curKey = _normalize_fasta_header_key($1, $idx);
+            $sawHeader = 1;
         } else {
             if (!$sawHeader) {
-                $curHeader = "";
-                $sawHeader = 1;
                 $idx++;
+                $curKey = _normalize_fasta_header_key("", $idx);
+                $sawHeader = 1;
             }
-            (my $cleaned = uc($line)) =~ s/[\s\-\.]//g;
-            $curSeq .= $cleaned;
+            if ($line =~ /[^\s\-\.]/) {
+                $distinct{$curKey} = 1;
+                if ($hasLimit && scalar(keys %distinct) >= $maxCount) {
+                    last;
+                }
+            }
         }
     }
     close $fh;
-
-    if (defined $curHeader && length($curSeq)) {
-        my $key = _normalize_fasta_header_key($curHeader, $idx);
-        $distinct{$key} = $curSeq;
-    }
 
     return scalar keys %distinct;
 }
@@ -164,7 +158,7 @@ sub validate_fasta_min_sequences {
     my ($filePath, $minSeqs) = @_;
     $minSeqs //= 2;
 
-    my $count = count_distinct_fasta_sequences($filePath);
+    my $count = count_distinct_fasta_sequences($filePath, $minSeqs);
     if ($count < $minSeqs) {
         if ($minSeqs >= 2) {
             my $msg = $count == 1

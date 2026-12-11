@@ -43,7 +43,7 @@ run_cli(sub {
     } elsif ($mode eq "fasta") {
         validate_protein_fasta($fastaFile, $minSeqs);
     } elsif ($minSeqs > 0) {
-        my $count = count_distinct_fasta_sequences($fastaFile);
+        my $count = count_distinct_fasta_sequences($fastaFile, $minSeqs);
         if ($count < $minSeqs) {
             EFI::Exception->throw(
                 code    => EX_EFI_EMPTY_SOURCE,
