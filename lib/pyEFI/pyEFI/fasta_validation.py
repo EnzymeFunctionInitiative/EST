@@ -7,7 +7,7 @@ parameter scripts in bin/ can run without scientific/plotting packages installed
 from __future__ import annotations
 
 import re
-from typing import List, Tuple
+from typing import Iterator, List, Tuple
 
 from .exit_codes import (
     EFIInputDataError,
@@ -18,14 +18,22 @@ from .exit_codes import (
 # Extract UniProt accession from standard sp|ACC|NAME or tr|ACC|NAME headers when present
 _UNIPROT_PIPE_RE = re.compile(r"^(?:sp|tr)\|([A-Za-z0-9_-]+)\|")
 _INVALID_PROTEIN_RE = re.compile(r"[^ACDEFGHIKLMNPQRSTVWYBXZJUO*]")
-_NUCLEOTIDE_BASES = frozenset("ACGTUN")
-_DISTINCT_NT_BASES = frozenset("ACGTU")
+_FAST_CLEAN_TRANS = str.maketrans("", "", " \t\r\n\v\f\x1c\x1d\x1e\x1f-.")
+_STRIP_GAPS_RE = re.compile(r"[\s\-\.]+")
+_NON_GAP_RE = re.compile(r"[^\s\-\.]")
 
 NUCLEOTIDE_USER_MSG = (
     "Nucleotide (DNA/RNA) sequence data was detected in your submission. "
     "EFI-EST and EFI-GNT require amino acid (protein) sequences. "
     "Please translate your sequence(s) to protein before resubmitting."
 )
+
+
+def _clean_sequence_line(line: str) -> str:
+    """Strip whitespace and gap characters ('-', '.') and uppercase a sequence string."""
+    if line.isascii():
+        return line.translate(_FAST_CLEAN_TRANS).upper()
+    return _STRIP_GAPS_RE.sub("", line).upper()
 
 
 def _normalize_header_key(header: str, index: int) -> str:
@@ -39,13 +47,8 @@ def _normalize_header_key(header: str, index: int) -> str:
     return token
 
 
-def parse_fasta_records(filepath: str) -> List[Tuple[str, str]]:
-    """Parse FASTA records from *filepath*, stripping whitespace and gap characters ('-', '.').
-
-    Returns a list of ``(header, cleaned_sequence)`` tuples for all records (including
-    empty ones so callers can inspect both raw and non-empty counts).
-    """
-    records: List[Tuple[str, str]] = []
+def _iter_fasta_records(filepath: str) -> Iterator[Tuple[str, str]]:
+    """Stream cleaned ``(header, sequence)`` records from *filepath* one at a time."""
     cur_header: str | None = None
     cur_chunks: List[str] = []
     saw_header = False
@@ -58,7 +61,7 @@ def parse_fasta_records(filepath: str) -> List[Tuple[str, str]]:
                     continue
                 if line.startswith(">"):
                     if cur_header is not None:
-                        records.append((cur_header, "".join(cur_chunks)))
+                        yield (cur_header, "".join(cur_chunks))
                     cur_header = line[1:].strip()
                     cur_chunks = []
                     saw_header = True
@@ -67,31 +70,61 @@ def parse_fasta_records(filepath: str) -> List[Tuple[str, str]]:
                         # Bare sequence without header (common in Option A BLAST queries)
                         cur_header = ""
                         saw_header = True
-                    cleaned = re.sub(r"[\s\-\.]", "", line).upper()
+                    cleaned = _clean_sequence_line(line)
                     if cleaned:
                         cur_chunks.append(cleaned)
     except FileNotFoundError as exc:
         raise EFINoInputError(f"FASTA input file '{filepath}' does not exist") from exc
 
     if cur_header is not None:
-        records.append((cur_header, "".join(cur_chunks)))
-
-    return records
+        yield (cur_header, "".join(cur_chunks))
 
 
-def count_distinct_non_empty_sequences(filepath: str) -> int:
+def parse_fasta_records(filepath: str) -> List[Tuple[str, str]]:
+    """Parse FASTA records from *filepath*, stripping whitespace and gap characters ('-', '.').
+
+    Returns a list of ``(header, cleaned_sequence)`` tuples for all records (including
+    empty ones so callers can inspect both raw and non-empty counts).
+    """
+    return list(_iter_fasta_records(filepath))
+
+
+def count_distinct_non_empty_sequences(filepath: str, max_count: int | None = None) -> int:
     """Count distinct non-empty sequences in a FASTA file.
 
     Ignores consecutive headers with empty sequences and collapses duplicate UniProt/ID headers
-    that overwrite each other in EFI::Import::Source::FASTA.
+    that overwrite each other in EFI::Import::Source::FASTA. When *max_count* is a positive
+    integer, stops reading as soon as *max_count* distinct non-empty sequences are seen.
     """
-    records = parse_fasta_records(filepath)
-    distinct: dict[str, str] = {}
-    for idx, (header, seq) in enumerate(records):
-        if not seq:
-            continue
-        key = _normalize_header_key(header, idx)
-        distinct[key] = seq
+    distinct: set[str] = set()
+    cur_key: str | None = None
+    saw_header = False
+    idx = 0
+    has_limit = max_count is not None and max_count > 0
+
+    try:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith(">"):
+                    cur_key = _normalize_header_key(line[1:], idx)
+                    idx += 1
+                    saw_header = True
+                else:
+                    if not saw_header:
+                        cur_key = _normalize_header_key("", idx)
+                        idx += 1
+                        saw_header = True
+                    if _NON_GAP_RE.search(line):
+                        assert cur_key is not None
+                        distinct.add(cur_key)
+                        if has_limit and len(distinct) >= max_count:
+                            return len(distinct)
+    except FileNotFoundError as exc:
+        raise EFINoInputError(f"FASTA input file '{filepath}' does not exist") from exc
+
     return len(distinct)
 
 
@@ -102,7 +135,7 @@ def validate_fasta_min_sequences(filepath: str, min_sequences: int = 2) -> int:
     sequences are provided for Option C FASTA, or 86 (EX_EFI_EMPTY_SOURCE) when 0 sequences
     are provided and min_sequences == 1.
     """
-    count = count_distinct_non_empty_sequences(filepath)
+    count = count_distinct_non_empty_sequences(filepath, max_count=min_sequences)
     if count < min_sequences:
         if min_sequences >= 2:
             if count == 1:
@@ -124,13 +157,8 @@ def validate_fasta_min_sequences(filepath: str, min_sequences: int = 2) -> int:
     return count
 
 
-def validate_protein_sequence(sequence: str, label: str = "") -> None:
-    """Validate that a cleaned sequence contains valid IUPAC protein letters and is not DNA/RNA.
-
-    Raises EFIInputDataError with exit code 81 (EX_EFI_NUCLEOTIDE_SEQ) on non-IUPAC characters
-    or nucleotide-like base composition.
-    """
-    seq = re.sub(r"[\s\-\.]", "", sequence).upper()
+def _validate_cleaned_protein_sequence(seq: str, label: str = "") -> None:
+    """Validate an already-uppercased, gap-stripped sequence string."""
     if not seq:
         return
 
@@ -146,9 +174,9 @@ def validate_protein_sequence(sequence: str, label: str = "") -> None:
     residues = seq.replace("*", "")
     length = len(residues)
     if length >= 12:
-        nt_count = sum(1 for ch in residues if ch in _NUCLEOTIDE_BASES)
+        nt_count = sum(residues.count(base) for base in "ACGTUN")
         ratio = nt_count / length
-        distinct_bases = len(set(residues) & _DISTINCT_NT_BASES)
+        distinct_bases = sum(1 for base in "ACGTU" if base in residues)
         threshold = 0.90 if length >= 20 else 0.95
         if ratio >= threshold and distinct_bases >= 3:
             raise EFIInputDataError(
@@ -157,18 +185,25 @@ def validate_protein_sequence(sequence: str, label: str = "") -> None:
             )
 
 
+def validate_protein_sequence(sequence: str, label: str = "") -> None:
+    """Validate that a cleaned sequence contains valid IUPAC protein letters and is not DNA/RNA.
+
+    Raises EFIInputDataError with exit code 81 (EX_EFI_NUCLEOTIDE_SEQ) on non-IUPAC characters
+    or nucleotide-like base composition.
+    """
+    _validate_cleaned_protein_sequence(_clean_sequence_line(sequence), label=label)
+
+
 def validate_protein_fasta(filepath: str, min_sequences: int = 2) -> int:
     """Validate a FASTA file for both protein alphabet/non-nucleotide content (81)
     and minimum distinct non-empty sequence count (80 or 86).
     """
-    records = parse_fasta_records(filepath)
-    distinct: dict[str, str] = {}
-    for idx, (header, seq) in enumerate(records):
+    distinct: set[str] = set()
+    for idx, (header, seq) in enumerate(_iter_fasta_records(filepath)):
         if not seq:
             continue
-        validate_protein_sequence(seq, label=header or f"record #{idx + 1}")
-        key = _normalize_header_key(header, idx)
-        distinct[key] = seq
+        _validate_cleaned_protein_sequence(seq, label=header or f"record #{idx + 1}")
+        distinct.add(_normalize_header_key(header, idx))
 
     count = len(distinct)
     if count < min_sequences:
@@ -198,22 +233,26 @@ def validate_blast_query_file(filepath: str) -> str:
     Raises exit code 88 (EX_EFI_INVALID_QUERY_FORMAT) if 0 or > 1 sequences are present,
     or exit code 81 (EX_EFI_NUCLEOTIDE_SEQ) if nucleotide/non-IUPAC characters are detected.
     """
-    records = parse_fasta_records(filepath)
-    non_empty = [(hdr, seq) for hdr, seq in records if seq]
+    record_count = 0
+    first_non_empty: Tuple[str, str] | None = None
 
-    if len(records) > 1 or len(non_empty) > 1:
-        raise EFIInputDataError(
-            f"Option A (Sequence BLAST) requires a single query sequence, but {max(len(records), len(non_empty))} FASTA records were found. "
-            "To submit multiple sequences, please use Option C (FASTA).",
-            code=ExitCode.EX_EFI_INVALID_QUERY_FORMAT,
-        )
+    for header, seq in _iter_fasta_records(filepath):
+        record_count += 1
+        if record_count > 1:
+            raise EFIInputDataError(
+                "Option A (Sequence BLAST) requires a single query sequence, but multiple FASTA records were found. "
+                "To submit multiple sequences, please use Option C (FASTA).",
+                code=ExitCode.EX_EFI_INVALID_QUERY_FORMAT,
+            )
+        if seq:
+            first_non_empty = (header, seq)
 
-    if len(non_empty) == 0:
+    if first_non_empty is None:
         raise EFIInputDataError(
             "BLAST query file is empty or contains no sequence data.",
             code=ExitCode.EX_EFI_INVALID_QUERY_FORMAT,
         )
 
-    hdr, seq = non_empty[0]
-    validate_protein_sequence(seq, label=hdr or "BLAST query")
+    hdr, seq = first_non_empty
+    _validate_cleaned_protein_sequence(seq, label=hdr or "BLAST query")
     return seq
