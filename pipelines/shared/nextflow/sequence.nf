@@ -120,8 +120,11 @@ workflow GET_SOURCE_IDS {
 
         } else if (params.import_mode == "fasta") {
             input_file_ch = Channel.fromPath(params.input_file)
-            def fasta_min_seqs = params.families ? 1 : min_sequences
-            input_file_ch = validate_fasta_file(input_file_ch, fasta_min_seqs)
+            if (params.families) {
+                input_file_ch = validate_fasta_file(input_file_ch, 1)
+            } else {
+                input_file_ch = validate_fasta_file(input_file_ch, min_sequences)
+            }
             import_files = get_source_ids_fasta(input_file_ch, min_sequences)
             seq_mapping_ch = import_files.seq_mapping
 
