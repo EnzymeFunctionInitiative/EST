@@ -9,13 +9,15 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../"; # Import libs
 
 use EFI::Database::Util;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 
 sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require dbh (DBI database handle) argument" if not $args{dbh};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require dbh (DBI database handle) argument") if not $args{dbh};
 
     my $self = {};
     bless ($self, $class);

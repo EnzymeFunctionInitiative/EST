@@ -24,6 +24,7 @@ process filter_ids {
         path user_filter_file   // path to user taxonomy filter file; this may be empty (e.g. Channel.value([]));
                                 //     this is necessary to stage the filter file so it can be read inside this process
         val sequence_version    // One of the types defined in EFI::Sequence::Type (e.g. uniprot, auto)
+        val min_sequences       // Minimum surviving sequences required after filtering (2 for EST, 1 for Taxonomy/GenerateSSN)
     output:
         path 'accession_table.tab', emit: 'accession_table'     // table of all sequence IDs, including UniRef IDs, filtered
         path 'sequence_metadata.tab', emit: 'sequence_metadata' // sequence metdata in metadata format
@@ -50,6 +51,7 @@ process filter_ids {
         --retrieval-ids-file retrieval_ids.tab \
         --master-ids-file master_ids.tab \
         --stats-file import_stats.json \
+        --min-sequences ${min_sequences} \
         ${filter_args} ${user_filter_arg} \
         ${xids_file} ${min_len_arg} ${max_len_arg}
     """
@@ -94,6 +96,9 @@ def get_import_args() {
 }
 
 workflow GET_SOURCE_IDS {
+    take:
+        min_sequences
+
     main:
         def seq_mapping_ch = Channel.empty()   // Used by fasta option
         def input_file_ch = Channel.empty() // Return input file as a Nextflow channel
@@ -101,22 +106,26 @@ workflow GET_SOURCE_IDS {
 
         if (params.import_mode == "accessions") {
             input_file_ch = Channel.fromPath(params.input_file)
-            import_files = get_source_ids_accession(input_file_ch)
+            import_files = get_source_ids_accession(input_file_ch, min_sequences)
             seq_mapping_ch = Channel.empty()
 
         } else if (params.import_mode == "blast") {
             input_file_ch = Channel.fromPath(params.input_file)
-            import_files = get_source_ids_blast(input_file_ch)
+            import_files = get_source_ids_blast(input_file_ch, min_sequences)
             seq_mapping_ch = Channel.empty()
 
         } else if (params.import_mode == "family") {
-            import_files = get_source_ids_family()
+            import_files = get_source_ids_family(min_sequences)
             seq_mapping_ch = Channel.empty()
 
         } else if (params.import_mode == "fasta") {
             input_file_ch = Channel.fromPath(params.input_file)
-            input_file_ch = validate_fasta_file(input_file_ch)
-            import_files = get_source_ids_fasta(input_file_ch)
+            if (params.families) {
+                input_file_ch = validate_fasta_file(input_file_ch, 1)
+            } else {
+                input_file_ch = validate_fasta_file(input_file_ch, min_sequences)
+            }
+            import_files = get_source_ids_fasta(input_file_ch, min_sequences)
             seq_mapping_ch = import_files.seq_mapping
 
         } else {
@@ -135,6 +144,7 @@ workflow GET_SOURCE_IDS {
 process get_source_ids_accession {
     input:
         path input_file
+        val min_sequences
     output:
         path 'source_ids.tab', emit: 'source_ids'
         path 'source_seq.tab', emit: 'source_meta'
@@ -146,6 +156,7 @@ process get_source_ids_accession {
     """
     perl $projectDir/../shared/import/get_sequence_ids.pl \
         ${common_args} \
+        --min-sequences ${min_sequences} \
         --accessions ${input_file}
     """
 }
@@ -156,6 +167,7 @@ process get_source_ids_blast {
 
     input:
         path input_file
+        val min_sequences
     output:
         path 'source_ids.tab', emit: 'source_ids'
         path 'source_seq.tab', emit: 'source_meta'
@@ -167,6 +179,9 @@ process get_source_ids_blast {
 
     // blast_hits.tab is provided as an output to the user
     """
+    # Validate single protein sequence before expensive blastp database search (exits 81 or 88)
+    perl $projectDir/../shared/import/validate_fasta.pl --fasta "${input_file}" --mode blast_query
+
     blastall \
         -p blastp \
         -i ${input_file} \
@@ -179,17 +194,20 @@ process get_source_ids_blast {
     if [[ -s init_blast.out ]]; then
         awk '! /^#/ {print \$2"\t"\$11}' init_blast.out | sort -k2 -g > blast_hits.tab
     else
-        echo "BLAST did not return any matches.  Verify that the sequence is a protein and not a nucleotide sequence."
-        exit 1
+        echo "[EFI_ERROR code=84 name=EX_EFI_BLAST_NO_HITS] BLAST did not return any matches at e-value ${params.import_blast_evalue}. Verify your query sequence and e-value threshold." >&2
+        exit 84
     fi
     perl $projectDir/../shared/import/get_sequence_ids.pl \
         ${common_args} \
+        --min-sequences ${min_sequences} \
         --blast-output init_blast.out \
         --blast-query ${input_file}
     """
 }
 
 process get_source_ids_family {
+    input:
+        val min_sequences
     output:
         path 'source_ids.tab', emit: 'source_ids'
         path 'source_seq.tab', emit: 'source_meta'
@@ -199,13 +217,16 @@ process get_source_ids_family {
     def common_args = get_import_args()
 
     """
-    perl $projectDir/../shared/import/get_sequence_ids.pl ${common_args}
+    perl $projectDir/../shared/import/get_sequence_ids.pl \
+        ${common_args} \
+        --min-sequences ${min_sequences}
     """
 }
 
 process get_source_ids_fasta {
     input:
         path input_file
+        val min_sequences
     output:
         path 'source_ids.tab', emit: 'source_ids'
         path 'source_seq.tab', emit: 'source_meta'
@@ -218,6 +239,7 @@ process get_source_ids_fasta {
     """
     perl $projectDir/../shared/import/get_sequence_ids.pl \
         ${common_args} \
+        --min-sequences ${min_sequences} \
         --fasta ${input_file} \
         --sequence-mapping-file seq_mapping.tab
     """
@@ -226,18 +248,19 @@ process get_source_ids_fasta {
 process validate_fasta_file {
     input:
         path input_file
+        val min_sequences
     output:
         path 'validated_input.fasta', emit: 'validated_fasta'
 
     script:
     """
     # validate and clean the input fasta file
-    cat ${input_file} | seqkit seq --remove-gaps --upper-case > validated_input.fasta
-    # make sure the input fasta file has more than one sequence
-    if [[ \$(grep -c ">" validated_input.fasta) -le 1 ]]; then
-        echo "User input fasta file does not have enough sequences. Ending the job."
-        exit 1
-    fi
+    cat "${input_file}" | seqkit seq --remove-gaps --upper-case > validated_input.fasta
+    # enforce minimum distinct non-empty sequence count (exits 80 for Option C single sequence)
+    perl $projectDir/../shared/import/validate_fasta.pl \
+        --fasta validated_input.fasta \
+        --min-sequences ${min_sequences} \
+        --mode fasta
     """
 }
 

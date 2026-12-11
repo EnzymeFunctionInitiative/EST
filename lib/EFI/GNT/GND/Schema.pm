@@ -8,6 +8,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../..";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::Sequence::Type qw(:types);
 
 use constant SORT_KEY => "sort_key";
@@ -29,7 +31,7 @@ sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require database handle dbh" if not $args{dbh};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require database handle dbh") if not $args{dbh};
 
     my $self = {};
     bless $self, $class;

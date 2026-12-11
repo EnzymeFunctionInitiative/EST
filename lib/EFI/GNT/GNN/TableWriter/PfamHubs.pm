@@ -6,6 +6,9 @@ use warnings;
 
 use File::Path qw(make_path remove_tree);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_CANTCREAT);
+
 # Pfam hub name, meeting cooccurrence threshold
 use constant PFAM_HUB_COOC => 1;
 # All Pfam hubs, even those that are less than the cooccurrence threshold
@@ -20,9 +23,9 @@ sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require colors (EFI::Util::Colors) argument" if not $args{colors};
-    die "Require hubs (EFI::GNT::GNN:Hubs) argument" if not $args{hubs};
-    die "Require output_dir argument" if not $args{output_dir};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require colors (EFI::Util::Colors) argument") if not $args{colors};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require hubs (EFI::GNT::GNN::Hubs) argument") if not $args{hubs};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require output_dir argument") if not $args{output_dir};
 
     my $self = {};
     bless $self, $class;
@@ -199,7 +202,10 @@ sub getTableFileHandle {
 
     my $fileExists = -e $filePath;
 
-    open my $fh, ">>", $filePath or die "Unable to write to Pfam table $filePath: $!";
+    open my $fh, ">>", $filePath or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to Pfam table '$filePath': $!",
+    );
     $self->{handles}->{$tableType}->{$name} = $fh;
 
     if (not $fileExists and $self->{print_headers}) {
@@ -237,7 +243,10 @@ sub initializeTableOutputs {
     foreach my $tableType (keys %{ $self->{pfam_dirs} }) {
         my $dir = $self->getOutputDir($tableType);
         remove_tree($dir) if -e $dir;
-        make_path($dir) or die "Unable to create table output directory $dir: $!";
+        make_path($dir) or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to create table output directory '$dir': $!",
+        );
         $self->{handles}->{$tableType} = {};
     }
 }

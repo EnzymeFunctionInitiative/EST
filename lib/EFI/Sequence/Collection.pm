@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations::Fields qw(:annotations);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT);
 use EFI::Sequence;
 use EFI::Sequence::Type qw(:types);
 
@@ -345,7 +347,10 @@ sub loadMetadataFile {
     my $self = shift;
     my $inputFile = shift;
 
-    open my $fh, "<", $inputFile or die "Unable to read ID list file '$inputFile': $!";
+    open my $fh, "<", $inputFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read ID list file '$inputFile': $!",
+    );
 
     my @warnings;
     my %data;
@@ -407,7 +412,10 @@ sub loadIdFile {
     my $self = shift;
     my $inputFile = shift;
 
-    open my $fh, "<", $inputFile or die "Unable to read from accession IDs file '$inputFile': $!";
+    open my $fh, "<", $inputFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read from accession IDs file '$inputFile': $!",
+    );
 
     my $headerLine = <$fh>;
 
@@ -449,7 +457,10 @@ sub saveMetadataFile {
     my $self = shift;
     my $outputFile = shift;
 
-    open my $fh, ">", $outputFile or die "Unable to write to metadata file '$outputFile': $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to metadata file '$outputFile': $!",
+    );
 
     $fh->print(join("\t", "UniProt_ID", "Attribute", "Value"), "\n");
 
@@ -482,7 +493,10 @@ sub saveIdFile {
     my $self = shift;
     my $outputFile = shift;
 
-    open my $fh, ">", $outputFile or die "Unable to write to accession IDs file '$outputFile': $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to accession IDs file '$outputFile': $!",
+    );
     
     $fh->print(join("\t", "uniprot_id", "uniref90_id", "uniref50_id"), "\n");
 

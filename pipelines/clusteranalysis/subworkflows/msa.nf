@@ -4,6 +4,15 @@ process muscle5_align {
     label "APP_muscle"
     publishDir "${params.final_output_dir}/data/msa/${seq_type}", mode: "copy", pattern: "*.afa"
 
+    errorStrategy {
+        // Retry OOM/timeout up to 2 attempts, then ignore per-cluster MSA failure on 137/139/140;
+        // terminate immediately on usage/config/data errors.
+        if (task.exitStatus in [137, 140] && task.attempt <= 2) {
+            return 'retry'
+        }
+        return task.exitStatus in [137, 139, 140] ? 'ignore' : 'terminate'
+    }
+
     input:
         tuple val(id), path(fasta), val(seq_type)
     output:
@@ -11,7 +20,11 @@ process muscle5_align {
 
     script:
     """
-    NUM_SEQS=\$(grep -c ">" ${fasta})
+    NUM_SEQS=\$(grep -c "^>" "${fasta}" || true)
+    if [ "\$NUM_SEQS" -eq 0 ]; then
+        echo "[EFI_ERROR code=65 name=EX_DATAERR] No FASTA sequences found in ${fasta} for MUSCLE5 alignment." >&2
+        exit 65
+    fi
     if [ "\$NUM_SEQS" -gt 50 ]; then
         MODE_ARG="-super5"
     else
@@ -33,7 +46,10 @@ process muscle3_align {
     // the other clusters. Any other errors should cause a terminate message to nextflow.
     errorStrategy {
         // 137 == OOM, 139 == segfault, 140 == timeout
-        task.exitStatus in [137, 139, 140] ? 'ignore' : 'terminate'
+        if (task.exitStatus in [137, 140] && task.attempt <= 2) {
+            return 'retry'
+        }
+        return task.exitStatus in [137, 139, 140] ? 'ignore' : 'terminate'
     }
 
     input:
@@ -42,7 +58,7 @@ process muscle3_align {
         tuple val(id), path("${id}.afa"), val(seq_type), emit: msa
 
     script:
-    def maxHours = (task.time?.toHours() ?: 4) - 2
+    def maxHours = Math.max(1, (task.time?.toHours() ?: 4) - 2)
     """
     # -maxhours h  -- Maximum time. If h hours have elpased, then complete the current iteration and stop. Default no time limit.
     muscle3 -in ${fasta} -out ${id}.afa -maxhours ${maxHours}
@@ -138,9 +154,12 @@ process run_clustal_omega {
     tag "ca_clustal_${id}"
     label "APP_clustalo"
 
-    // Ignore any clustal computations because we don't want a failure to block the pipeline.
-    // This output isn't crucial.
-    errorStrategy 'ignore'
+    // Ignore optional clustal per-cluster failures (e.g. OOM/segfault/algorithm errors),
+    // but still fail fast on broken installations or usage/config errors.
+    errorStrategy {
+        def failFast = [2, 64, 65, 66, 69, 70, 73, 76, 77, 78, 126, 127] + (80..89)
+        task.exitStatus in failFast ? 'terminate' : 'ignore'
+    }
 
     input:
         tuple val(id), path(msa), val(seq_type)

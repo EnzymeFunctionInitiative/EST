@@ -8,45 +8,53 @@ use Getopt::Long;
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Annotations::Fields;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT EX_EFI_INVALID_SSN);
 use EFI::Options;
 use EFI::SSN::XgmmlReader::IdList;
 use EFI::Util::FASTA qw(format_sequence);
 
 
-
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
-
-
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-my $parser = EFI::SSN::XgmmlReader::IdList->new(xgmml_file => $opts->{ssn});
+    my $parser = EFI::SSN::XgmmlReader::IdList->new(xgmml_file => $opts->{ssn});
 
-$parser->parse(edgelist_file => $opts->{edgelist});
+    $parser->parse(edgelist_file => $opts->{edgelist});
 
-my $indexSeqIdMap = $parser->getIndexSeqIdMap();
-my $nodeSizeMap = $parser->getMetanodeSizes();
-saveIndexSeqIdMapping($indexSeqIdMap, $nodeSizeMap, $opts->{index_seqid}, ["node_index", "node_seqid", "node_size"]);
+    my $indexSeqIdMap = $parser->getIndexSeqIdMap();
+    if (not $indexSeqIdMap or not keys %$indexSeqIdMap) {
+        EFI::Exception->throw(
+            code         => EX_EFI_INVALID_SSN,
+            message      => "Input SSN '$opts->{ssn}' contains 0 nodes.",
+            user_message => "Your input SSN contains 0 nodes. Please verify that the uploaded file is a valid Sequence Similarity Network.",
+        );
+    }
+    my $nodeSizeMap = $parser->getMetanodeSizes();
+    saveIndexSeqIdMapping($indexSeqIdMap, $nodeSizeMap, $opts->{index_seqid}, ["node_index", "node_seqid", "node_size"]);
 
-if ($opts->{id_index}) {
-    my $idIndexMap = $parser->getIdIndexMap();
-    saveMapping($idIndexMap, $opts->{id_index}, ["node_id", "node_index"]);
-}
+    if ($opts->{id_index}) {
+        my $idIndexMap = $parser->getIdIndexMap();
+        saveMapping($idIndexMap, $opts->{id_index}, ["node_id", "node_index"]);
+    }
 
-my $metanodeType = $parser->getMetanodeType();
-my $metanodeMap = $parser->getMetanodes();
-saveMetanodeMapping($opts->{seqid_source_map}, $metanodeMap, $metanodeType);
+    my $metanodeType = $parser->getMetanodeType();
+    my $metanodeMap = $parser->getMetanodes();
+    saveMetanodeMapping($opts->{seqid_source_map}, $metanodeMap, $metanodeType);
 
-if ($opts->{ssn_sequences}) {
-    my $sequences = $parser->getSequences();
-    saveSsnSequences($opts->{ssn_sequences}, $sequences);
-}
+    if ($opts->{ssn_sequences}) {
+        my $sequences = $parser->getSequences();
+        saveSsnSequences($opts->{ssn_sequences}, $sequences);
+    }
 
-my $domainMap = $parser->getDomainIndexMap();
+    my $domainMap = $parser->getDomainIndexMap();
 
-saveSsnSequenceType($opts->{sequence_type_file}, $metanodeType, $domainMap);
+    saveSsnSequenceType($opts->{sequence_type_file}, $metanodeType, $domainMap);
 
-saveDomainMap($opts->{domain_id_map}, $domainMap);
+    saveDomainMap($opts->{domain_id_map}, $domainMap);
+});
 
 
 
@@ -76,7 +84,10 @@ sub saveSsnSequences {
     my $sequenceFile = shift;
     my $sequences = shift;
 
-    open my $fh, ">", $sequenceFile or die "Unable to write to SSN sequence file '$sequenceFile': $!";
+    open my $fh, ">", $sequenceFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to SSN sequence file '$sequenceFile': $!",
+    );
 
     foreach my $id (keys %$sequences) {
         $fh->print(format_sequence($id, $sequences->{$id}), "\n");
@@ -102,7 +113,10 @@ sub saveMetanodeMapping {
     my $metanodeMap = shift;
     my $metanodeType = shift;
 
-    open my $mmfh, ">", $mapFile or die "Unable to write to metanode map file '$mapFile': $!";
+    open my $mmfh, ">", $mapFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to metanode map file '$mapFile': $!",
+    );
 
     if ($metanodeType !~ m/^uniprot/) {
         $mmfh->print(join("\t", "${metanodeType}_id", "uniprot_id"), "\n");
@@ -135,7 +149,10 @@ sub saveIndexSeqIdMapping {
     my $file = shift;
     my $header = shift;
 
-    open my $fh, ">", $file or die "Unable to write to mapping file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to mapping file '$file': $!",
+    );
 
     $fh->print(join("\t", @$header), "\n") if $header and ref($header) eq "ARRAY";
 
@@ -165,7 +182,10 @@ sub saveMapping {
     my $file = shift;
     my $header = shift;
 
-    open my $fh, ">", $file or die "Unable to write to mapping file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to mapping file '$file': $!",
+    );
 
     $fh->print(join("\t", @$header), "\n") if $header and ref($header) eq "ARRAY";
 
@@ -198,7 +218,10 @@ sub saveDomainMap {
     my $file = shift;
     my $domainMap = shift;
 
-    open my $fh, ">", $file or die "Unable to write to domain map file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to domain map file '$file': $!",
+    );
 
     if (keys %$domainMap) {
         $fh->print(join("\t", "sequence_id", "start", "end"), "\n");
@@ -231,7 +254,10 @@ sub saveSsnSequenceType {
 
     my $domainSuffix = keys %$domainMap ? "_domain" : "";
 
-    open my $fh, ">", $file or die "Unable to write to sequence type file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to sequence type file '$file': $!",
+    );
     $fh->print("${sequenceType}${domainSuffix}");
     close $fh;
 }
@@ -251,8 +277,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("domain-id-map=s", 1, "path to an output file storing the domain indices for sequences with domain indices");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

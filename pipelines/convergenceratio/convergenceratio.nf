@@ -85,7 +85,7 @@ process count_fasta {
 
     """
     if [ -s "${fasta}" ]; then
-        COUNT=\$(grep -c "^>" ${fasta})
+        COUNT=\$(grep -c "^>" "${fasta}" || true)
     else
         COUNT=0
     fi

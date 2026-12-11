@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../../";
 use parent qw(EFI::Import::Config);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_CONFIG);
 use EFI::Import::Config::Defaults qw(get_default_path);
 use EFI::Options;
 use EFI::Sequence::Type qw(get_sequence_version);
@@ -25,7 +27,12 @@ sub new {
     my $extHelp = "Filter IDs to remove fragments, restrict to taxonomic categories, etc.";
     my $self = $class->SUPER::new(%args, desc => $helpDesc, ext_desc => $extHelp);
 
-    die "Predefined taxonomy filter file '$args{predef_filter_file}' does not exist" if $args{predef_filter_file} and not -f $args{predef_filter_file};
+    if ($args{predef_filter_file} and not -f $args{predef_filter_file}) {
+        EFI::Exception->throw(
+            code    => EX_CONFIG,
+            message => "Predefined taxonomy filter file '$args{predef_filter_file}' does not exist",
+        );
+    }
     $self->{predef_filter_file} = $args{predef_filter_file};
 
     return $self;
@@ -36,7 +43,8 @@ sub addImportOptions {
     my $self = shift;
     $self->SUPER::addImportOptions(include_config => 1);
 
-    $self->addOption("filter:s%", 0, "filters to apply (predef-name, predef-file, user-file, fragments, fraction, family, min_seq_length, max_seq_length, explicit-ids-file)");
+    $self->addOption("filter:s%", 0, "filters to apply (predef-filter, predef-file, user-filter, fragments, fraction, family, min-seq-length, max-seq-length, explicit-ids-file)");
+    $self->addOption("min-sequences=i", 0, "minimum number of sequences required after filtering (0 disables check)", OPT_VALUE, 0);
     $self->addOption("source-meta-file=s", 0, "path to the input file containing the source data to filter", OPT_FILE);
     $self->addOption("source-ids-file=s", 0, "path to the input file that contains UniRef and UniProt accession IDs", OPT_FILE);
     $self->addOption("sequence-version=s", 0, "source sequence type (one of uniprot, uniref90, uniref50), defaults to uniprot", OPT_VALUE, "uniprot");

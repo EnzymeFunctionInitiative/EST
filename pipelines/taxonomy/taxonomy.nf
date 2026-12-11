@@ -42,13 +42,13 @@ workflow {
     writeRunInfo()
 
     // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-    source_data = GET_SOURCE_IDS()
+    source_data = GET_SOURCE_IDS(1)
 
     user_filter_file = get_user_filter_file()
 
     // Filter on all sequence IDs including UniRef, and including IDs in FASTA files.
     // The last parameter is empty (used only for generatessn)
-    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version)
+    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, 1)
 
     // Get sunburst data for all sequence IDs, after filtering
     sunburst_data = get_sunburst_data(sequence_id_files.accession_table, sequence_id_files.sequence_metadata)

@@ -7,39 +7,39 @@ use Getopt::Long;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT EX_CANTCREAT);
 use EFI::SSN::Util::ID qw(resolve_mapping parse_cluster_map_file parse_metanode_map_file);
 use EFI::Options;
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    # Get the map of cluster number to list of IDs
+    my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
 
+    # Get the metanode data (mapping of repnode/UniRef to UniProt)
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
+    # Get the node degrees from the edgelist
+    my $nodeDegrees = computeNodeDegreesFromEdgelist($opts->{edgelist});
 
+    # Get the mapping of node index to node sequence ID
+    my $indexMap = parseIndexSeqidMap($opts->{index_seqid_map});
 
-# Get the map of cluster number to list of IDs
-my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
+    # Compute degrees, metanode only
+    my $degrees = computeDegrees($nodeDegrees, $indexMap);
 
-# Get the metanode data (mapping of repnode/UniRef to UniProt)
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
+    # Expand the metanodes
+    my $fullNetworkIds = resolve_mapping($clusterToId, $idType, $sourceIdMap);
 
-# Get the node degrees from the edgelist
-my $nodeDegrees = computeNodeDegreesFromEdgelist($opts->{edgelist});
+    my $convRatios = computeConvRatio($clusterToId, $fullNetworkIds, $degrees, $opts->{use_metanodes});
 
-# Get the mapping of node index to node sequence ID
-my $indexMap = parseIndexSeqidMap($opts->{index_seqid_map});
-
-# Compute degrees, metanode only
-my $degrees = computeDegrees($nodeDegrees, $indexMap);
-
-# Expand the metanodes
-my $fullNetworkIds = resolve_mapping($clusterToId, $idType, $sourceIdMap);
-
-my $convRatios = computeConvRatio($clusterToId, $fullNetworkIds, $degrees, $opts->{use_metanodes});
-
-saveConvRatioData($opts->{conv_ratio}, $convRatios);
+    saveConvRatioData($opts->{conv_ratio}, $convRatios);
+});
 
 
 
@@ -67,7 +67,10 @@ sub saveConvRatioData {
     my $file = shift;
     my $data = shift;
 
-    open my $fh, ">", $file or die "Unable to write to convergence ratio file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to convergence ratio file '$file': $!",
+    );
 
     $fh->print(join("\t", "Cluster Number", "Convergence Ratio", "Number of SSN Nodes", "Number of UniProt IDs", "Number of Edges"), "\n");
 
@@ -165,7 +168,10 @@ sub computeDegrees {
 sub parseIndexSeqidMap {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read index-seqid-map file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read index-seqid-map file '$file': $!",
+    );
 
     my $header = <$fh>; # "node_index", "node_seqid", "node_size"
 
@@ -199,7 +205,10 @@ sub parseIndexSeqidMap {
 sub computeNodeDegreesFromEdgelist {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to open edgelist file '$file' for reading: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open edgelist file '$file' for reading: $!",
+    );
 
     my %nd;
     while (my $line = <$fh>) {
@@ -228,8 +237,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("use-metanodes", 0, "use metanodes (e.g. SSN/UniRef nodes) to compute convergence ratio; otherwise use the full UniProt set of sequences in the cluster");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

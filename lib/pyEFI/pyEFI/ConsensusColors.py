@@ -1,4 +1,7 @@
 
+from .exit_codes import EFIDataError
+
+
 class ConsensusColors:
     """
     Python translation of Consensus::Colors.
@@ -24,8 +27,11 @@ class ConsensusColors:
                 score = {}
 
                 for aa_prob in column:
-                    aa, prob_str = aa_prob.split(':', 1)
-                    prob = float(prob_str)
+                    try:
+                        aa, prob_str = aa_prob.split(':', 1)
+                        prob = float(prob_str)
+                    except (ValueError, AttributeError) as e:
+                        raise EFIDataError(f"Invalid amino acid probability entry '{aa_prob}': {e}") from e
 
                     score[aa] = score.get(aa, 0.0) + prob
 
@@ -54,17 +60,20 @@ class ConsensusColors:
         colors = [{} for _ in range(len(self.probs_arr))]
 
         # Now based on the consensus assign a color per residue for that column
-        for i in range(len(self.probs_arr)):
-            self._D(i, cons, colors)
-            self._R(i, cons, colors)
-            self._Q(i, cons, colors)
-            self._N(i, cons, colors)
-            self._K(i, cons, colors)
-            self._E(i, cons, colors)
-            self._HY(i, cons, colors)
-            self._ACFILMVW(i, cons, colors)
-            self._ST(i, cons, colors)
-            self._PG(i, cons, colors)
+        try:
+            for i in range(len(self.probs_arr)):
+                self._D(i, cons, colors)
+                self._R(i, cons, colors)
+                self._Q(i, cons, colors)
+                self._N(i, cons, colors)
+                self._K(i, cons, colors)
+                self._E(i, cons, colors)
+                self._HY(i, cons, colors)
+                self._ACFILMVW(i, cons, colors)
+                self._ST(i, cons, colors)
+                self._PG(i, cons, colors)
+        except (IndexError, KeyError) as e:
+            raise EFIDataError(f"Malformed consensus probability array: {e}") from e
 
         return colors
 

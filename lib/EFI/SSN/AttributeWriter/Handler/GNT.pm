@@ -10,6 +10,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../../..";
 
 use EFI::Annotations;
 use EFI::Annotations::Fields qw(:gnt);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 use parent qw(EFI::SSN::AttributeWriter::Handler);
 
@@ -18,7 +20,7 @@ use parent qw(EFI::SSN::AttributeWriter::Handler);
 sub new {
     my ($class, %args) = @_;
 
-    die "Require gnt_data to process GNT SSN" if not $args{gnt_data};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require gnt_data to process GNT SSN") if not $args{gnt_data};
 
     my $self = $class->SUPER::new(%args);
 

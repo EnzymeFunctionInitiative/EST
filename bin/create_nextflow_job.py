@@ -10,6 +10,7 @@ import create_colorssn_nextflow_params
 import create_gnt_nextflow_params
 import create_gnd_nextflow_params
 import shared_args
+from pyEFI.exit_codes import EFIUsageError, run_cli
 
 DEFAULT_NXF_TEMPLATE = "run_nextflow_slurm.sh.jinja"
 
@@ -39,8 +40,7 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     elif args.pipeline == "gnt":
         args = create_gnt_nextflow_params.check_args(args)
     else:
-        print(f"Job type '{args.pipeline}' not known")
-        exit(1)
+        raise EFIUsageError(f"Job type '{args.pipeline}' not known")
 
     # set the default template for Nextflow if the template was not specified by the user, because
     # at this point the code has set the template in check_args() for when the other types of jobs
@@ -76,7 +76,8 @@ def create_parser() -> argparse.ArgumentParser:
 
     return parser
 
-if __name__ == "__main__":
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
 
     pipeline = args.pipeline
@@ -93,6 +94,12 @@ if __name__ == "__main__":
         params_file = create_gnt_nextflow_params.render_params(**vars(args))
     elif pipeline == "gnd":
         params_file = create_gnd_nextflow_params.render_params(**vars(args))
+    else:
+        raise EFIUsageError(f"Job type '{pipeline}' not known")
 
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

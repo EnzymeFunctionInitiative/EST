@@ -8,6 +8,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../..";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT);
 use EFI::Sequence::Type qw(:types get_sequence_version);
 
 use Exporter qw(import);
@@ -69,7 +71,10 @@ sub save_cluster_map_file {
     my $clusterIdMap = shift;
     my $file = shift;
 
-    open my $fh, ">", $file or die "Unable to write to cluster map file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to cluster map file '$file': $!",
+    );
 
     $fh->print(join("\t", "node_label", "cluster_num_by_seq"), "\n");
 
@@ -105,7 +110,10 @@ sub parse_cluster_map_file {
 
     my $defaultClusterNum = $opts{default_cluster_num} // 0;
 
-    open my $fh, "<", $file or die "Unable to open cluster map file '$file' for reading: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open cluster map file '$file' for reading: $!",
+    );
 
     my $header = <$fh>;
     return if not $header;
@@ -171,7 +179,10 @@ sub invert_cluster_map {
 sub parse_singletons_file {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to open singletons list file '$file' for reading: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open singletons list file '$file' for reading: $!",
+    );
 
     my $header = <$fh>;
 
@@ -206,7 +217,10 @@ sub parse_metanode_map_file {
         return SEQ_UNIPROT, {};
     }
 
-    open my $fh, "<", $file or die "Unable to open metanode map file '$file' for reading: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open metanode map file '$file' for reading: $!",
+    );
 
     my $header = <$fh>;
     if (not $header) {
@@ -292,7 +306,10 @@ sub resolve_mapping {
 sub parse_cluster_num_map {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read cluster map file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read cluster map file '$file': $!",
+    );
 
     my $headerLine = <$fh>;
 

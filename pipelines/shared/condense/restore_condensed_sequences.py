@@ -1,11 +1,23 @@
-
 import argparse
 import os
 import re
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFIIOError,
+    EFINoInputError,
+    run_cli,
+)
 
 
 def get_args() -> argparse.ArgumentParser:
@@ -65,9 +77,9 @@ def get_args() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--use-old-method",
-        type=bool,
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Past versions of did not include intra-cluster edges. Will be mirrored if set to True"
+        help="Past versions did not include intra-cluster edges. Will be mirrored if set to True"
     )
     return parser.parse_args()
 
@@ -134,28 +146,34 @@ def process_cd_hit_clusters(clstr_file: str, output_path: str):
     # 1	201aa, >SeqID... *
     id_pattern = re.compile(r">(.*?)\.\.\.")
 
+    if not os.path.isfile(clstr_file):
+        raise EFINoInputError(f"CD-HIT cluster file '{clstr_file}' does not exist")
+
     # tree list contains cluster dicts with keys "rep_id" and "members"
     tree = []
     branch = {"rep_id": "", "members": []}
-    with open(clstr_file, "r") as f:
-        for line in f:
-            line = line.strip()
-            # ">Cluster ###" lines indicate a new rep seq and associated
-            # degenerate sequences.
-            if line.startswith(">Cluster"):
-                tree.append(branch)
-                branch = {"rep_id": "", "members": []}
-            else:
-                # match the regex pattern for the seq_id
-                matched_id = id_pattern.search(line)
-                if matched_id:
-                    seq_id = matched_id.group(1)
-                    # rep seq lines end with "*"
-                    if line.endswith("*"):
-                        branch["rep_id"] = seq_id
-                    # whether a rep seq or not, add the seq_id to the members
-                    # list
-                    branch["members"].append(seq_id)
+    try:
+        with open(clstr_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                # ">Cluster ###" lines indicate a new rep seq and associated
+                # degenerate sequences.
+                if line.startswith(">Cluster"):
+                    tree.append(branch)
+                    branch = {"rep_id": "", "members": []}
+                else:
+                    # match the regex pattern for the seq_id
+                    matched_id = id_pattern.search(line)
+                    if matched_id:
+                        seq_id = matched_id.group(1)
+                        # rep seq lines end with "*"
+                        if line.endswith("*"):
+                            branch["rep_id"] = seq_id
+                        # whether a rep seq or not, add the seq_id to the members
+                        # list
+                        branch["members"].append(seq_id)
+    except OSError as e:
+        raise EFIIOError(f"Unable to read CD-HIT cluster file '{clstr_file}': {e}") from e
 
     # add last branch of the tree
     tree.append(branch)
@@ -168,14 +186,21 @@ def process_cd_hit_clusters(clstr_file: str, output_path: str):
         if cluster["rep_id"] and cluster["members"]
     ]
 
+    if not cluster_mapping:
+        raise EFIDataError(f"CD-HIT cluster file '{clstr_file}' contains no valid clusters")
+
     # create the final mapping
-    seq_ids, rep_ids = map(list,zip(*cluster_mapping))
-    final_mapping = {"seq_id":seq_ids, "rep_id": rep_ids}
+    seq_ids, rep_ids = map(list, zip(*cluster_mapping))
+    final_mapping = {"seq_id": seq_ids, "rep_id": rep_ids}
 
     # write the final mapping parquet file
-    table = pa.Table.from_pydict(final_mapping)
-    pq.write_table(table, f"{output_path}/map.parquet")
-    return f"{output_path}/map.parquet"
+    map_parquet = os.path.join(output_path, "map.parquet")
+    try:
+        table = pa.Table.from_pydict(final_mapping)
+        pq.write_table(table, map_parquet)
+    except (OSError, pa.ArrowException) as e:
+        raise EFICantCreatError(f"Unable to write cluster map Parquet '{map_parquet}': {e}") from e
+    return map_parquet
 
 def restore_blast_results(
         conn: duckdb.DuckDBPyConnection,
@@ -217,7 +242,6 @@ def restore_blast_results(
     # product of the sequence id set. Remove duplicates and self-alignments
     # here. Equivalent to filling in and reporting only the top triangle of the
     # 2d matrix, ignoring the diagonal.
-    temp_out = os.path.join(args.duckdb_temp_dir, f"restored.parquet")
 
     # Prepare the query to do the uncondensing work.
     # Query strings generated using Chat-GPT:
@@ -259,10 +283,19 @@ def restore_blast_results(
     print("Done restoring the condensed blast results file to its full glory.")
 
 
-if __name__ == "__main__":
+@run_cli
+def main():
     args = get_args()
 
-    os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    if not os.path.isfile(args.cd_hit_cluster):
+        raise EFINoInputError(f"CD-HIT cluster file '{args.cd_hit_cluster}' does not exist")
+    if not os.path.isfile(args.condensed_blast):
+        raise EFINoInputError(f"Condensed BLAST Parquet file '{args.condensed_blast}' does not exist")
+
+    try:
+        os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to create DuckDB temp directory '{args.duckdb_temp_dir}': {e}") from e
 
     # process the CD-HIT cluster file
     cluster_parquet = process_cd_hit_clusters(
@@ -272,20 +305,25 @@ if __name__ == "__main__":
 
     # Connect to the duckdb in-memory database
     conn = connect_duckdb(
-        memory_limit = args.duckdb_memory_limit,
-        temp_dir = args.duckdb_temp_dir,
-        n_threads = args.duckdb_n_threads
+        memory_limit=args.duckdb_memory_limit,
+        temp_dir=args.duckdb_temp_dir,
+        n_threads=args.duckdb_n_threads
     )
 
-    # process the condensed blast result file along with CD-HIT cluster database
-    restore_blast_results(
-        conn,
-        cluster_parquet,
-        args.condensed_blast,
-        args.output_file,
-        args.use_old_method
-    )
+    try:
+        # process the condensed blast result file along with CD-HIT cluster database
+        restore_blast_results(
+            conn,
+            cluster_parquet,
+            args.condensed_blast,
+            args.output_file,
+            args.use_old_method
+        )
+    finally:
+        close_duckdb(conn)
 
-    close_duckdb(conn)
+
+if __name__ == "__main__":
+    main()
 
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env perl
 
+use strict;
+use warnings;
+
 use Capture::Tiny qw(:all);
 use File::Copy;
 use File::Find;
@@ -9,57 +12,101 @@ use Getopt::Long;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(
+    EX_OK
+    EX_USAGE
+    EX_DATAERR
+    EX_NOINPUT
+    EX_UNAVAILABLE
+    EX_CANTCREAT
+    EX_IOERR
+    EX_EFI_INVALID_SSN
+);
 use EFI::Options;
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
+    my $invalidCode = (lc($opts->{out_ext}) eq "xgmml") ? EX_EFI_INVALID_SSN : EX_DATAERR;
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
-
-
-if (not isZip($opts->{in})) {
-    die "Invalid file type: not a zip\n";
-}
-
-
-# Extract the entire zip file to a temporary directory
-my $tempDir = "$opts->{out}.tempunzip";
-
-mkdir $tempDir or die "Unable to extract the zip file to $tempDir: $!";
-
-my $cmd = "unzip $opts->{in} -d $tempDir";
-my ($out, $err) = capture {
-    system($cmd);
-};
-
-die "There was an error executing $cmd: $err" if $err;
-
-
-# Find the first xgmml (or out-ext) file
-my $firstFile = "";
-my $wanted = sub {
-    my $ext = $opts->{out_ext};
-    if (not $firstFile and $_ =~ /\.$ext$/i) {
-        $firstFile = $File::Find::name;
+    if (not isZip($opts->{in})) {
+        EFI::Exception->throw(
+            code    => $invalidCode,
+            message => "Invalid file type for '$opts->{in}': not a valid ZIP archive",
+        );
     }
-};
 
-find($wanted, $tempDir);
+    # Extract the entire zip file to a temporary directory
+    my $tempDir = "$opts->{out}.tempunzip";
 
-if (not $firstFile) {
-    die "Unable to find a file with the specified extension $opts->{out_ext}\n";
-}
+    mkdir $tempDir or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to create temporary extraction directory '$tempDir': $!",
+    );
 
-if (-f $opts->{out}) {
-    unlink $opts->{out} or die "Unable to remove existing destination file $opts->{out}: $!";
-}
+    my $exitStatus = 0;
+    my ($out, $err) = capture {
+        $exitStatus = system("unzip", "-o", $opts->{in}, "-d", $tempDir);
+    };
 
+    if ($exitStatus == -1) {
+        rmtree($tempDir) if -d $tempDir;
+        EFI::Exception->throw(
+            code    => EX_UNAVAILABLE,
+            message => "Failed to execute 'unzip': $!",
+        );
+    }
 
-# Copy the first file to the destination --out file
-copy $firstFile, $opts->{out} or die "Unable to copy the first $opts->{out_ext} file $firstFile to $opts->{out}: $!";
+    if ($exitStatus != 0) {
+        my $rc = $exitStatus >> 8;
+        rmtree($tempDir) if -d $tempDir;
+        chomp($err) if defined $err;
+        EFI::Exception->throw(
+            code    => $invalidCode,
+            message => "unzip failed (exit $rc) for archive '$opts->{in}': " . ($err || "corrupt or unreadable archive"),
+        );
+    }
 
-rmtree $tempDir or die "Unable to remove temp dir: $tempDir: $!";
+    # Find the first xgmml (or out-ext) file
+    my $firstFile = "";
+    my $wanted = sub {
+        my $ext = quotemeta($opts->{out_ext});
+        if (not $firstFile and $_ =~ /\.$ext$/i) {
+            $firstFile = $File::Find::name;
+        }
+    };
+
+    find($wanted, $tempDir);
+
+    if (not $firstFile) {
+        rmtree($tempDir) if -d $tempDir;
+        EFI::Exception->throw(
+            code    => $invalidCode,
+            message => "Unable to find a file with extension '.$opts->{out_ext}' inside archive '$opts->{in}'",
+        );
+    }
+
+    if (-f $opts->{out}) {
+        unlink $opts->{out} or EFI::Exception->throw(
+            code    => EX_IOERR,
+            message => "Unable to remove existing destination file '$opts->{out}': $!",
+        );
+    }
+
+    # Copy the first file to the destination --out file
+    copy $firstFile, $opts->{out} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to copy extracted file '$firstFile' to '$opts->{out}': $!",
+    );
+
+    rmtree $tempDir or EFI::Exception->throw(
+        code    => EX_IOERR,
+        message => "Unable to remove temp dir '$tempDir': $!",
+    );
+});
 
 
 
@@ -83,11 +130,15 @@ rmtree $tempDir or die "Unable to remove temp dir: $tempDir: $!";
 #
 sub isZip {
     my $file = shift;
-    open my $fh, "<", $file or die "Unable to check $file for zip: $!";
-    my $num;
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to check '$file' for zip: $!",
+    );
+    binmode $fh;
+    my $num = "";
     read $fh, $num, 4;
     close $fh;
-    return $num =~ m/^[PK\003\004]/;
+    return (defined $num && $num =~ m/^PK\x03\x04/) ? 1 : 0;
 }
 
 
@@ -102,8 +153,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("out-ext=s", 0, "file extension to look for (defaults to xgmml)", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();

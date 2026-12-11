@@ -11,6 +11,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations qw(:interpro);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 
 sub new {
@@ -19,7 +21,10 @@ sub new {
     my $self = {};
     bless $self, $class;
 
-    die "Require dbh (DBI database handle) argument" if not $args{dbh};
+    EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require dbh (DBI database handle) argument",
+    ) if not $args{dbh};
 
     $self->{dbh} = $args{dbh};
     $self->{warning} = "";
@@ -61,17 +66,14 @@ sub findNeighbors {
     # Get statement handle, already executed, but nothing has been fetched
     my $rows = $self->initializeNeighborDbQuery($queryIdData->{attributes}, $pos, $neighborhoodSize);
 
-    # Check if there are actually any neighbors; number of rows will be 1
-    # to account for the query sequence
-    if ($rows->rows == 1) {
-        $self->{warning} = "$queryId has no neighbors";
-        return $queryIdData;
-    }
-
-    # Examine each neighbor
+    # Examine each neighbor (avoid unreliable $rows->rows == 1 check under DBD::SQLite)
     while (my $row = $rows->fetchrow_hashref) {
         my $neighbor = $self->processNeighbor($row, $queryIdData->{attributes}, $pos);
         push @{ $queryIdData->{neighbors} }, $neighbor if $neighbor;
+    }
+
+    if (not @{ $queryIdData->{neighbors} }) {
+        $self->{warning} = "$queryId has no neighbors";
     }
 
     return $queryIdData;

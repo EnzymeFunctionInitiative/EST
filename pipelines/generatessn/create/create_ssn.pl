@@ -7,6 +7,8 @@ use FindBin;
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Annotations::Fields qw(:annotations);
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT EX_EFI_MAX_EDGES_EXCEEDED);
 use EFI::Util::CdHit::Parser qw(parse_cdhit_clstr);
 use EFI::Options;
 use EFI::Sequence::Collection;
@@ -20,47 +22,51 @@ use constant DEFAULT_MAX_EDGES => 200000000;
 
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-my ($status, $seqType, $numEdges) = validateInputBlast($opts->{blast}, $opts->{max_edges});
-if (!$status) {
-    print "Unable to create SSN: BLAST file size ($numEdges edges) exceeds the maximum number of edges ($opts->{max_edges})\n";
-    exit(1);
-}
+    my ($status, $seqType, $numEdges) = validateInputBlast($opts->{blast}, $opts->{max_edges});
+    if (!$status) {
+        my $msg = "Unable to create SSN: BLAST file size ($numEdges edges) exceeds the maximum number of edges ($opts->{max_edges}). Please increase the alignment score threshold and resubmit.";
+        EFI::Exception->throw(
+            code         => EX_EFI_MAX_EDGES_EXCEEDED,
+            message      => $msg,
+            user_message => $msg,
+        );
+    }
 
 
+    my $title = $opts->{title} // "Sequence Similarity Network";
+    my $dbVersion = $opts->{db_version} // 0;
+
+    my $inputIds = new EFI::Sequence::Collection();
+    $inputIds->load($opts->{metadata});
+
+    my $sequences = read_fasta_file($opts->{fasta});
+
+    my $connectivity = loadConnectivity($opts->{nc_map});
+
+    my $edgeGenerator = loadEdges($opts->{blast});
+
+    # If this argument is present, then we create a RepNode network
+    if ($opts->{repnode_cdhit}) {
+        my $cdhitClusters = parse_cdhit_clstr($opts->{repnode_cdhit});
+
+        # Merge IDs in the CD-HIT clusters into single nodes; this updates the data structures rather
+        # than creating new ones
+        updateForRepnode($inputIds, $sequences, $connectivity, $cdhitClusters);
+    }
 
 
-my $title = $opts->{title} // "Sequence Similarity Network";
-my $dbVersion = $opts->{db_version} // 0;
-
-my $inputIds = new EFI::Sequence::Collection();
-$inputIds->load($opts->{metadata});
-
-my $sequences = read_fasta_file($opts->{fasta});
-
-my $connectivity = loadConnectivity($opts->{nc_map});
-
-my $edgeGenerator = loadEdges($opts->{blast});
-
-# If this argument is present, then we create a RepNode network
-if ($opts->{repnode_cdhit}) {
-    my $cdhitClusters = parse_cdhit_clstr($opts->{repnode_cdhit});
-
-    # Merge IDs in the CD-HIT clusters into single nodes; this updates the data structures rather
-    # than creating new ones
-    updateForRepnode($inputIds, $sequences, $connectivity, $cdhitClusters);
-}
+    my $writer = new EFI::SSN::XgmmlWriter(output_file => $opts->{output}, use_min_edge_attr => $opts->{use_min_edge_attr}, db_version => $dbVersion, seq_type => $seqType);
+    $writer->write($inputIds, $sequences, $connectivity, $title, $edgeGenerator, $opts->{repnode_cdhit} ? 1 : 0);
 
 
-my $writer = new EFI::SSN::XgmmlWriter(output_file => $opts->{output}, use_min_edge_attr => $opts->{use_min_edge_attr}, db_version => $dbVersion, seq_type => $seqType);
-$writer->write($inputIds, $sequences, $connectivity, $title, $edgeGenerator, $opts->{repnode_cdhit} ? 1 : 0);
-
-
-my $stats = { file_stats => $writer->getStats() };
-save_stats($opts->{stats}, $stats) if $opts->{stats};
+    my $stats = { file_stats => $writer->getStats() };
+    save_stats($opts->{stats}, $stats) if $opts->{stats};
+});
 
 
 
@@ -116,8 +122,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("repnode-cdhit=s", 0, "path to file containing CD-HIT clusters; including this will output a repnode network", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -150,7 +160,10 @@ sub validateAndProcessOptions {
 sub loadEdges {
     my $inputBlast = shift;
 
-    open my $bfh, "<", $inputBlast or die "Could not open BLAST file '$inputBlast': $!";
+    open my $bfh, "<", $inputBlast or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Could not open BLAST file '$inputBlast': $!",
+    );
 
     return sub {
         my $line = <$bfh>;
@@ -190,7 +203,10 @@ sub loadConnectivity {
 
     return $connectivity if not $ncMapFile or not -f $ncMapFile;
 
-    open my $fh, "<", $ncMapFile;
+    open my $fh, "<", $ncMapFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Could not open neighborhood connectivity map file '$ncMapFile': $!",
+    );
     while (my $line = <$fh>) {
         chomp($line);
         my ($id, $nc, $color) = split(m/\t/, $line);
@@ -221,11 +237,20 @@ sub validateInputBlast {
     my $inputBlast = shift;
     my $maxEdges = shift;
 
-    # Grab first line of file
-    open my $fh, "<", $inputBlast or die "Unable to read input BLAST file '$inputBlast': $!";
+    # Grab first line and count edges directly in Perl (avoiding unchecked wc -l shell backticks)
+    open my $fh, "<", $inputBlast or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read input BLAST file '$inputBlast': $!",
+    );
     my $line = "";
-    # Skip empty lines
-    while (not ($line = <$fh>) and not eof($fh)) {};
+    my $numEdges = 0;
+    while (my $cur = <$fh>) {
+        $numEdges++;
+        if (not $line and $cur =~ /\S/) {
+            $line = $cur;
+        }
+        last if not $maxEdges and $line;
+    }
     close $fh;
 
     # File was empty
@@ -237,12 +262,7 @@ sub validateInputBlast {
     # No limit
     return (1, $seqType, 0) if not $maxEdges;
 
-    my $blastlength = `wc -l $inputBlast`;
-    my @blastlength = split(/\s+/, $blastlength);
-    my $numEdges = $blastlength[0];
-    chomp($numEdges);
-
-    if (int($numEdges) > $maxEdges) {
+    if ($numEdges > $maxEdges) {
         # Too many edges
         return (0, $seqType, $numEdges);
     } else {

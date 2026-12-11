@@ -318,7 +318,7 @@ workflow {
     // Filter sequences out by length or other criteria (e.g. fragment, taxonomy).
     // 'auto' is used as the sequence version so that the code automatically detects what
     // the type is based on the attributes present in the sequence metadata file.
-    final_ids = filter_ids(input_data.source_ids, input_data.seq_meta_file, input_data.stats, explicit_ids_file, user_filter_file, 'auto')
+    final_ids = filter_ids(input_data.source_ids, input_data.seq_meta_file, input_data.stats, explicit_ids_file, user_filter_file, 'auto', 1)
 
     // Get sunburst data for sequence IDs, after filtering; we don't use the est.nf output
     // because of applying filtering

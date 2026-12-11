@@ -68,6 +68,9 @@ process run_blast {
 
     script:
     """
+    # Validate single protein sequence before expensive blastp database search (exits 81 or 88)
+    perl $projectDir/../shared/import/validate_fasta.pl --fasta "${sequence_file}" --mode blast_query
+
     blastall -p blastp \
         -i ${sequence_file} \
         -d "${params.import_blast_fasta_db}" \
@@ -80,8 +83,8 @@ process run_blast {
     if [[ -s init_blast.out ]]; then
         awk '! /^#/ {print \$2"\t"\$11}' init_blast.out | sort -k2 -g > blast_hits.tab
     else
-        echo "BLAST did not return any matches.  Verify that the sequence is a protein and not a nucleotide sequence." | tee /dev/stderr
-        exit 1
+        echo "[EFI_ERROR code=84 name=EX_EFI_BLAST_NO_HITS] BLAST did not return any matches at e-value ${params.import_blast_evalue}. Verify your query sequence and e-value threshold." >&2
+        exit 84
     fi
     """
 }

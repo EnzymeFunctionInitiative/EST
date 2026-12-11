@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../";
 
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_CONFIG);
 use EFI::Import::Source::Family;
 use EFI::Import::Source::FASTA;
 use EFI::Import::Source::Accession;
@@ -28,8 +30,14 @@ sub new {
 
     my $self = {err => []};
     bless($self, $class);
-    $self->{config} = $args{config} // die "Fatal error: unable to create source: missing config arg";
-    $self->{efi_dbh} = $args{efi_dbh} // die "Fatal error: unable to create source: missing efi_dbh argument";
+    $self->{config} = $args{config} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Fatal error: unable to create source: missing config arg",
+    );
+    $self->{efi_dbh} = $args{efi_dbh} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Fatal error: unable to create source: missing efi_dbh argument",
+    );
 
     return $self;
 }
@@ -47,7 +55,10 @@ sub createSource {
 
     my $obj = $types{$sourceName};
     if (not $obj) {
-        die "Fatal error: Unknown sequence ID source '$sourceName'";
+        EFI::Exception->throw(
+            code    => EX_CONFIG,
+            message => "Fatal error: Unknown sequence ID source '$sourceName'",
+        );
     }
 
     if (not $obj->init($self->{config}, $self->{efi_dbh})) {

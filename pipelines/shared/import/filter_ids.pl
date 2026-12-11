@@ -7,8 +7,10 @@ use File::Copy;
 
 use lib "$FindBin::Bin/../../../lib";
 
-use EFI::Annotations::Fields qw(:source :annotations ANNO_ROW_SEP);
+use EFI::Annotations::Fields qw(:source :annotations ANNO_ROW_SEP INPUT_SEQ_ID);
 use EFI::Database;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT EX_TEMPFAIL EX_EFI_TAXONOMY_EMPTY);
 use EFI::Import::Config::Filter;
 use EFI::Import::Filter::ExplicitIds;
 use EFI::Import::Filter::Family;
@@ -21,124 +23,164 @@ use EFI::Options;
 use EFI::Sequence::Collection;
 
 
-my $defaultPredefTaxFiltFileName = "predefined_taxonomy_filters.yml";
-my $defaultPredefTaxFiltFile = "$FindBin::Bin/../../shared/assets/$defaultPredefTaxFiltFileName";
+run_cli(sub {
+    my $defaultPredefTaxFiltFileName = "predefined_taxonomy_filters.yml";
+    my $defaultPredefTaxFiltFile = "$FindBin::Bin/../../shared/assets/$defaultPredefTaxFiltFileName";
 
-my $defaultMinSeqLength = EFI::Import::Config::Filter::DEFAULT_MIN_SEQ_LENGTH;
-my $defaultMaxSeqLength = EFI::Import::Config::Filter::DEFAULT_MAX_SEQ_LENGTH;
+    my $defaultMinSeqLength = EFI::Import::Config::Filter::DEFAULT_MIN_SEQ_LENGTH;
+    my $defaultMaxSeqLength = EFI::Import::Config::Filter::DEFAULT_MAX_SEQ_LENGTH;
 
-my $optionParser = new EFI::Import::Config::Filter(predef_filter_file => $defaultPredefTaxFiltFile);
-my ($status, $help) = $optionParser->validateOptions();
-if ($help) {
-    print "$help\n";
-    exit(not $status); # if error, status is 0, so exit non zero to indicate to shell that there was a problem
-}
-my $opts = $optionParser->getOptions();
-
-
-my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $opts->{efi_db});
-my $dbh = $efiDb->getHandle();
-if (not $dbh) {
-    die("Error connecting to database: " . $efiDb->getError());
-}
-
-
-my $seqData = new EFI::Sequence::Collection();
-$seqData->load($opts->{source_meta_file}, $opts->{source_ids_file}, sequence_version => $opts->{sequence_version});
-
-
-my %defaultFilterArgs = (dbh => $dbh);
-
-
-my $stats = new EFI::Import::Statistics();
-$stats->load($opts->{source_stats_file});
-$defaultFilterArgs{stats} = $stats;
-
-
-
-
-# Apply filters.  Filters modify the input sequence collection rather than returning a new set.
-
-
-# Fraction: Only retain a fraction of the sequences
-if ($opts->{fraction} > 1) {
-    my $fracFilter = new EFI::Import::Filter::Fraction(%defaultFilterArgs, fraction => $opts->{fraction});
-    $fracFilter->applyFilter($seqData);
-}
-
-
-# Fragments: Remove fragments
-if ($opts->{remove_fragments}) {
-    my $fragFilter = new EFI::Import::Filter::Fragment(%defaultFilterArgs);
-    $fragFilter->applyFilter($seqData);
-}
-
-
-# Taxonomy: Restrict to specified taxonomy categories
-if ($opts->{user_filter_file} or $opts->{predef_filter}) {
-    my %args;
-    if ($opts->{user_filter_file}) {
-        $args{filter_file} = $opts->{user_filter_file};
-    } elsif ($opts->{predef_filter}) {
-        $args{predef_filter} = $opts->{predef_filter};
-        $args{predef_filter_file} = $opts->{predef_filter_file};
+    my $optionParser = new EFI::Import::Config::Filter(predef_filter_file => $defaultPredefTaxFiltFile);
+    my ($status, $help) = $optionParser->validateOptions();
+    if ($help) {
+        if ($status) {
+            print "$help\n";
+            exit(EX_OK);
+        }
+        print STDERR "$help\n";
+        exit(EX_USAGE);
     }
-    my $taxFilter = new EFI::Import::Filter::Taxonomy(%defaultFilterArgs, %args);
-    $taxFilter->applyFilter($seqData);
-}
+    my $opts = $optionParser->getOptions();
 
 
-# Family: Restrict to families (applies to FASTA and Accession input options only)
-if ($opts->{family_filter}) {
-    my $familyFilter = new EFI::Import::Filter::Family(%defaultFilterArgs, families => $opts->{family_filter});
-    $familyFilter->applyFilter($seqData);
-}
+    my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $opts->{efi_db});
+    my $dbh = $efiDb->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => EX_TEMPFAIL,
+            message => "Error connecting to database '$opts->{efi_db}': " . ($efiDb->getError() // "Unknown database error"),
+        );
+    }
 
 
-# Sequence Length: Restrict sequence lengths to the given range (only applies to Taxonomy Families)
-# values for min/max are set during validateOptions() call
-# check that one or both of the values are not equal to defaults; if False (both are equal to defaults), do not apply filter at all.
-if ($opts->{min_seq_length} != $defaultMinSeqLength or $opts->{max_seq_length} != $defaultMaxSeqLength) {
-    my %args;
-    $args{min_seq_length} = $opts->{min_seq_length};
-    $args{max_seq_length} = $opts->{max_seq_length};
+    my $seqData = new EFI::Sequence::Collection();
+    $seqData->load($opts->{source_meta_file}, $opts->{source_ids_file}, sequence_version => $opts->{sequence_version});
 
-    my $lengthFilter = new EFI::Import::Filter::Length(%defaultFilterArgs, %args);
-    $lengthFilter->applyFilter($seqData);
-}
+    my $initialCount = scalar($seqData->getSequenceIds());
+
+    my %defaultFilterArgs = (dbh => $dbh);
 
 
-# Manually limit the input to the IDs in the provided file
-if ($opts->{explicit_ids_file}) {
-    my $explicitFilter = new EFI::Import::Filter::ExplicitIds(%defaultFilterArgs, file => $opts->{explicit_ids_file});
-    $explicitFilter->applyFilter($seqData);
-}
+    my $stats = new EFI::Import::Statistics();
+    $stats->load($opts->{source_stats_file});
+    $defaultFilterArgs{stats} = $stats;
 
 
-# Save the filtered metadata and accession IDs to the output files
-$seqData->updateUnirefMetadata();
-$seqData->save($opts->{sequence_meta_file}, $opts->{accession_table_file});
+    # Apply filters.  Filters modify the input sequence collection rather than returning a new set.
 
 
-my $domains = getDomains($seqData);
+    # Fraction: Only retain a fraction of the sequences
+    if ($opts->{fraction} > 1) {
+        my $fracFilter = new EFI::Import::Filter::Fraction(%defaultFilterArgs, fraction => $opts->{fraction});
+        $fracFilter->applyFilter($seqData);
+    }
 
 
-# Save the IDs that are to be retrieved, i.e. those that are not FASTA
-my @retrievalIds = addDomains($domains, getRetrievalIds($seqData));
-open my $rfh, ">", $opts->{retrieval_ids_file} or die "Unable to write to retrieval IDs file '$opts->{retrieval_ids_file}': $!";
-map { $rfh->print("$_\n"); } @retrievalIds;
-close $rfh;
+    # Fragments: Remove fragments
+    if ($opts->{remove_fragments}) {
+        my $fragFilter = new EFI::Import::Filter::Fragment(%defaultFilterArgs);
+        $fragFilter->applyFilter($seqData);
+    }
 
 
-# Save master ID list, of all "primary" IDs (e.g. if input is UniRef, UniRef IDs).  Needed by
-# SSN pipeline
-my @masterIds = addDomains($domains, $seqData->getSequenceIds());
-open my $mfh, ">", $opts->{master_ids_file} or die "Unable to write to master IDs file '$opts->{master_ids_file}': $!";
-map { $mfh->print("$_\n"); } @masterIds;
-close $mfh;
+    # Taxonomy: Restrict to specified taxonomy categories
+    my $taxRemoved = 0;
+    my $taxFilterActive = 0;
+    if ($opts->{user_filter_file} or $opts->{predef_filter}) {
+        $taxFilterActive = 1;
+        my %args;
+        if ($opts->{user_filter_file}) {
+            $args{filter_file} = $opts->{user_filter_file};
+        } elsif ($opts->{predef_filter}) {
+            $args{predef_filter} = $opts->{predef_filter};
+            $args{predef_filter_file} = $opts->{predef_filter_file};
+        }
+        my $taxFilter = new EFI::Import::Filter::Taxonomy(%defaultFilterArgs, %args);
+        $taxRemoved = $taxFilter->applyFilter($seqData) // 0;
+    }
 
 
-$stats->save($opts->{stats_file});
+    # Family: Restrict to families (applies to FASTA and Accession input options only)
+    if ($opts->{family_filter}) {
+        my $familyFilter = new EFI::Import::Filter::Family(%defaultFilterArgs, families => $opts->{family_filter});
+        $familyFilter->applyFilter($seqData);
+    }
+
+
+    # Sequence Length: Restrict sequence lengths to the given range (only applies to Taxonomy Families)
+    # values for min/max are set during validateOptions() call
+    # check that one or both of the values are not equal to defaults; if False (both are equal to defaults), do not apply filter at all.
+    if ($opts->{min_seq_length} != $defaultMinSeqLength or $opts->{max_seq_length} != $defaultMaxSeqLength) {
+        my %args;
+        $args{min_seq_length} = $opts->{min_seq_length};
+        $args{max_seq_length} = $opts->{max_seq_length};
+
+        my $lengthFilter = new EFI::Import::Filter::Length(%defaultFilterArgs, %args);
+        $lengthFilter->applyFilter($seqData);
+    }
+
+
+    # Manually limit the input to the IDs in the provided file
+    if ($opts->{explicit_ids_file}) {
+        my $explicitFilter = new EFI::Import::Filter::ExplicitIds(%defaultFilterArgs, file => $opts->{explicit_ids_file});
+        $explicitFilter->applyFilter($seqData);
+    }
+
+
+    # Fail-fast post-filter sequence count validation (Mode 3: EX_EFI_TAXONOMY_EMPTY = 82)
+    my $minSeqs = $opts->{min_sequences} // 0;
+    if ($minSeqs > 0) {
+        my @remainingIds = $seqData->getSequenceIds();
+        my $remainingCount = scalar @remainingIds;
+        # Account for synthetic ZZINPUTSEQ in Option A BLAST when 0 BLAST hits survive filtering
+        my $onlySyntheticQuery = ($remainingCount == 1 && $remainingIds[0] eq INPUT_SEQ_ID) ? 1 : 0;
+        my $effectiveCount = $onlySyntheticQuery ? 0 : $remainingCount;
+
+        if ($effectiveCount < $minSeqs) {
+            my $taxNote = $taxFilterActive ? " (taxonomy filter removed $taxRemoved sequence(s))" : "";
+            my $msg = "Your taxonomy/sequence filter excluded too many sequences " .
+                      "($effectiveCount remaining out of $initialCount initial$taxNote; at least $minSeqs are required). " .
+                      "Please broaden your taxonomy filter criteria or remove restrictive filters and resubmit.";
+            EFI::Exception->throw(
+                code         => EX_EFI_TAXONOMY_EMPTY,
+                message      => $msg,
+                user_message => $msg,
+            );
+        }
+    }
+
+
+    # Save the filtered metadata and accession IDs to the output files
+    $seqData->updateUnirefMetadata();
+    $seqData->save($opts->{sequence_meta_file}, $opts->{accession_table_file});
+
+
+    my $domains = getDomains($seqData);
+
+
+    # Save the IDs that are to be retrieved, i.e. those that are not FASTA
+    my @retrievalIds = addDomains($domains, getRetrievalIds($seqData));
+    open my $rfh, ">", $opts->{retrieval_ids_file} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to retrieval IDs file '$opts->{retrieval_ids_file}': $!",
+    );
+    map { $rfh->print("$_\n"); } @retrievalIds;
+    close $rfh;
+
+
+    # Save master ID list, of all "primary" IDs (e.g. if input is UniRef, UniRef IDs).  Needed by
+    # SSN pipeline
+    my @masterIds = addDomains($domains, $seqData->getSequenceIds());
+    open my $mfh, ">", $opts->{master_ids_file} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to master IDs file '$opts->{master_ids_file}': $!",
+    );
+    map { $mfh->print("$_\n"); } @masterIds;
+    close $mfh;
+
+
+    $stats->save($opts->{stats_file});
+});
 
 
 

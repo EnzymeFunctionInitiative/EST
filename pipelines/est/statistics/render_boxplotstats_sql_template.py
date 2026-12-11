@@ -1,13 +1,20 @@
 import argparse
 import os
-import string
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 from pyEFI import sql_template_render
+from pyEFI.exit_codes import EFINoInputError, run_cli
+
 
 def add_custom_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--blast-output",
         type=str,
+        required=True,
         help="Path to directory containing the BLAST output files"
     )
     parser.add_argument(
@@ -23,31 +30,28 @@ def add_custom_arguments(parser: argparse.ArgumentParser) -> None:
         help="Output filename for edge count file",
     )
 
+
 def create_parser():
     parser = sql_template_render.create_sql_template_render_parser(
         "../templates/boxplotstats-template.sql",
         "Render sql to compute boxplot stats and produce evalue.tab",
-        sql_output_file = "boxplotstats.sql"
+        sql_output_file="boxplotstats.sql"
     )
     return parser
 
+
 def check_args(args: argparse.Namespace) -> argparse.Namespace:
-    fail = False
     if not os.path.exists(args.blast_output):
-        print(f"BLAST output '{args.blast_output}' does not exist")
-        fail = True
+        raise EFINoInputError(f"BLAST output '{args.blast_output}' does not exist")
+    args.blast_output = os.path.abspath(args.blast_output)
+    return args
 
-    if fail:
-        exit(1)
-    else:
-        args.blast_output = os.path.abspath(args.blast_output)
-        return args
 
-if __name__ == "__main__":
+@run_cli
+def main():
     parser = create_parser()
     add_custom_arguments(parser)
-    args = parser.parse_args()
-    args = check_args(args)
+    args = check_args(parser.parse_args())
     mapping = {
         "mem_limit": args.duckdb_memory_limit,
         "n_threads": args.duckdb_n_threads,
@@ -58,3 +62,8 @@ if __name__ == "__main__":
         "compression": "zstd",
     }
     sql_template_render.render(args.sql_template, mapping, args.sql_output_file)
+
+
+if __name__ == "__main__":
+    main()
+

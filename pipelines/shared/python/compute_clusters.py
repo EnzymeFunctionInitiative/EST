@@ -1,10 +1,13 @@
-
+import argparse
 import os
 import sys
-import argparse
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
 from network import SsnNetworkGraph
-
-
+from pyEFI.exit_codes import EFIDataError, EFIIOError, EFINoInputError, run_cli
 
 
 def add_args(parser: argparse.ArgumentParser):
@@ -22,15 +25,11 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     """
     Test file paths and rewrite them to be absolute
     """
-    fail = False
-
     if not os.path.exists(args.edgelist):
-        print(f"Edgelist file '{args.edgelist}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Edgelist file '{args.edgelist}' does not exist")
 
     if not os.path.exists(args.index_seqid_map):
-        print(f"Index-sequence ID mapping file '{args.index_seqid_map}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Index-sequence ID mapping file '{args.index_seqid_map}' does not exist")
 
     args.edgelist = os.path.abspath(args.edgelist)
     args.index_seqid_map = os.path.abspath(args.index_seqid_map)
@@ -47,7 +46,7 @@ def create_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def get_node_id_mapping(id_map_file: str) -> tuple[dict, dict]:
+def get_node_id_mapping(id_map_file: str) -> tuple[dict, dict, int]:
     """
     Load a file that maps node index to sequence ID and sequence metanode size
     (e.g. the file has node_idx, seq_id, seq_size for column names). If the
@@ -71,25 +70,32 @@ def get_node_id_mapping(id_map_file: str) -> tuple[dict, dict]:
 
     max_index = -1
 
-    with open(id_map_file) as fh:
-        header = fh.readline()
-        for line in fh:
-            parts = line.rstrip().split("\t")
-            if len(parts) >= 2:
-                idx = int(parts[0])
-                idx_seqid_map[idx] = parts[1]
-                if len(parts) >= 3 and int(parts[2]) > 0:
-                    idx_node_size[idx] = int(parts[2])
-                else:
-                    idx_node_size[idx] = 1
-                max_index = max(max_index, idx)
+    try:
+        with open(id_map_file) as fh:
+            header = fh.readline()
+            for line_no, line in enumerate(fh, start=2):
+                parts = line.rstrip().split("\t")
+                if len(parts) >= 2:
+                    try:
+                        idx = int(parts[0])
+                        size = int(parts[2]) if len(parts) >= 3 else 0
+                    except ValueError as e:
+                        raise EFIDataError(
+                            f"Invalid numeric field in '{id_map_file}' at line {line_no}: {e}"
+                        ) from e
+                    idx_seqid_map[idx] = parts[1]
+                    idx_node_size[idx] = size if size > 0 else 1
+                    max_index = max(max_index, idx)
+    except FileNotFoundError as e:
+        raise EFINoInputError(f"Index-sequence ID mapping file '{id_map_file}' does not exist") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read '{id_map_file}': {e}") from e
 
     return idx_seqid_map, idx_node_size, max_index
 
 
-
-
-if __name__ == "__main__":
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
 
     idx_seqid_map, idx_size_map, max_node_idx = get_node_id_mapping(args.index_seqid_map)
@@ -100,6 +106,11 @@ if __name__ == "__main__":
     net_graph.save_clusters(args.clusters)
     net_graph.save_cluster_info(args.cluster_num_map)
     net_graph.save_singletons(args.singletons)
+
+
+if __name__ == "__main__":
+    main()
+
 
 
 

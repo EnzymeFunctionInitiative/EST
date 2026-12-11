@@ -10,6 +10,14 @@ use lib "$FindBin::Bin/../../lib";
 
 use EFI::Database;
 use EFI::Database::Util;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(
+    EX_OK
+    EX_USAGE
+    EX_TEMPFAIL
+    EX_EFI_NO_GENOMIC_CONTEXT
+    EX_EFI_INVALID_SSN
+);
 use EFI::GNT::Annotations;
 use EFI::GNT::GND;
 use EFI::GNT::GNN;
@@ -29,98 +37,145 @@ use constant DEFAULT_NEIGHBORHOOD_SIZE => 20;
 use constant DEFAULT_COOCCURRENCE_THRESHOLD => 0.2;
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions(DEFAULT_NEIGHBORHOOD_SIZE, DEFAULT_COOCCURRENCE_THRESHOLD);
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions(DEFAULT_NEIGHBORHOOD_SIZE, DEFAULT_COOCCURRENCE_THRESHOLD);
 
 
-my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
-my $dbh = $db->getHandle();
-if (not $dbh) {
-    die "Error connecting to database: " . $db->getError() . "\n";
-}
-
-my $idMapping = new EFI::IdMapping(efi_dbh => $dbh);
-
-
-
-
-my $idMap = parse_cluster_map_file($opts->{cluster_map});
-if (not $idMap) {
-    die "Input --cluster-map file was empty\n";
-}
-
-my $sequenceVersion = SEQ_UNIPROT;
-my $uniprotMapping;
-if ($opts->{metanode_map}) {
-    my ($seqVersion, $metaMap) = parse_metanode_map_file($opts->{metanode_map});
-    # Expand the cluster -> ID mapping from the metanodes to the UniProt IDs
-    if ($seqVersion ne SEQ_UNIPROT) {
-        $idMap = resolve_mapping($idMap, $seqVersion, $metaMap);
+    my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
+    my $dbh = $db->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => EX_TEMPFAIL,
+            message => "Error connecting to database '$opts->{db_name}': " . ($db->getError() // "Unknown database error"),
+        );
     }
 
-    my @uniprotIds = map { @{ $idMap->{$_} } } keys %$idMap;
-    $uniprotMapping = $idMapping->getUniprotMapping($seqVersion, \@uniprotIds);
-
-    $sequenceVersion = $seqVersion;
-}
+    my $idMapping = new EFI::IdMapping(efi_dbh => $dbh);
 
 
-my $gntAnno = new EFI::GNT::Annotations(dbh => $dbh);
-my $gnn = new EFI::GNT::GNN(dbh => $dbh, seq_cluster_id_map => $idMap, gnt_anno => $gntAnno, neighborhood_size => $opts->{nb_size});
-$gnn->retrieveClusterData();
-
-# Compute the family hub data that is used to generate the Pfam and cluster
-# hub GNNs
-my $hubs = new EFI::GNT::GNN::Hubs(gnn => $gnn, cooc_threshold => $opts->{cooc_threshold}, seq_cluster_id_map => $idMap);
-
-# Save the GNN xgmml files
-my $pfamHubWriter = new EFI::GNT::GNN::XgmmlWriter::PfamHub(output_file => $opts->{pfam_gnn}, gnt_anno => $gntAnno);
-$pfamHubWriter->write($hubs);
-my $clusterHubWriter = new EFI::GNT::GNN::XgmmlWriter::ClusterHub(output_file => $opts->{cluster_gnn}, gnt_anno => $gntAnno);
-$clusterHubWriter->write($hubs);
-
-# Save the various tables
-my $tables = new EFI::GNT::GNN::TableWriter(hubs => $hubs, gnn => $gnn); 
-$tables->savePfamNeighborhoods($opts->{nb_pfam_list_dir}) if $opts->{nb_pfam_list_dir};
-$tables->saveUnclassifiedIds("$opts->{nb_pfam_list_dir}/neighbor_pfam_no_fam") if $opts->{nb_pfam_list_dir};
-$tables->saveClusterStatistics($opts->{hub_count}) if $opts->{hub_count};
-$tables->savePfamCooccurrence($opts->{cooc_table}) if $opts->{cooc_table};
-$tables->saveIdsWithNoContext($opts->{no_context}) if $opts->{no_context};
-
-if ($opts->{gnd}) {
-    my $gnd = new EFI::GNT::GND();
-
-    # Get the title from the SSN or command line to store in the GND
-    my $title;
-    if (not $opts->{title} and $opts->{ssn}) {
-        # Only parse the start of the file to get the metadata
-        my $ssnParser = new EFI::SSN::XgmmlReader(xgmml_file => $opts->{ssn}, metadata_only => 1);
-        $ssnParser->parse();
-        $title = $ssnParser->getSsnMetadata()->{title};
-    } else {
-        $title = $opts->{title};
+    my $idMap = parse_cluster_map_file($opts->{cluster_map});
+    if (not $idMap or not keys %$idMap) {
+        EFI::Exception->throw(
+            code         => EX_EFI_INVALID_SSN,
+            message      => "Input --cluster-map file '$opts->{cluster_map}' contains 0 nodes.",
+            user_message => "Your input SSN contains 0 nodes. Please verify the uploaded SSN file.",
+        );
     }
 
-    my $metadata = {
-        neighborhood_size => $opts->{nb_size},
-        coccurrence => $opts->{cooc_threshold},
-        name => $title,
-        type => "gnn",
-    };
-
-    my $clusterNames = {};
-    my %args = (network_type => $sequenceVersion, cluster_names => $clusterNames, sort_sequence_ids => 1);
-    $args{metanode_mapping} = $uniprotMapping if $uniprotMapping;
-    if (not $gnd->save($opts->{gnd}, $gnn, $metadata, %args)) {
-        die "Unable to save GND to '$opts->{gnd}'";
+    # Verify at least one multi-node cluster exists (cluster != 0)
+    my @nonSingletonClusters = grep { $_ != 0 } keys %$idMap;
+    if (not @nonSingletonClusters) {
+        my $msg = "Your input SSN contains no multi-node clusters (all nodes are singletons). " .
+                  "EFI-GNT requires an SSN with at least one multi-node cluster.";
+        EFI::Exception->throw(
+            code         => EX_EFI_INVALID_SSN,
+            message      => $msg,
+            user_message => $msg,
+        );
     }
-}
 
-my $pfamHubStats = $pfamHubWriter->getStats();
-my $clusterHubStats = $clusterHubWriter->getStats();
+    my $sequenceVersion = SEQ_UNIPROT;
+    my $uniprotMapping;
+    if ($opts->{metanode_map}) {
+        my ($seqVersion, $metaMap) = parse_metanode_map_file($opts->{metanode_map});
+        # Expand the cluster -> ID mapping from the metanodes to the UniProt IDs
+        if ($seqVersion ne SEQ_UNIPROT) {
+            $idMap = resolve_mapping($idMap, $seqVersion, $metaMap);
+        }
 
-my %stats = ( file_stats => { pfam_hub => $pfamHubStats, cluster_hub => $clusterHubStats } );
-save_stats($opts->{stats}, \%stats) if $opts->{stats};
+        my @uniprotIds = map { @{ $idMap->{$_} } } keys %$idMap;
+        $uniprotMapping = $idMapping->getUniprotMapping($seqVersion, \@uniprotIds);
+
+        $sequenceVersion = $seqVersion;
+    }
+
+
+    my $gntAnno = new EFI::GNT::Annotations(dbh => $dbh);
+    my $gnn = new EFI::GNT::GNN(dbh => $dbh, seq_cluster_id_map => $idMap, gnt_anno => $gntAnno, neighborhood_size => $opts->{nb_size});
+    $gnn->retrieveClusterData();
+
+    # Mode 4a: Fail fast if 0 sequences matched ENA before writing empty GNNs/tables/GND
+    if (not $gnn->hasClusterData()) {
+        my $msg = "None of the sequences in your SSN have linear genomic neighborhood context in the ENA database " .
+                  "(typical of eukaryotic proteins or unclustered singletons). " .
+                  "EFI-GNT requires prokaryotic or fungal sequences with ENA genomic context.";
+        EFI::Exception->throw(
+            code         => EX_EFI_NO_GENOMIC_CONTEXT,
+            message      => $msg,
+            user_message => $msg,
+        );
+    }
+
+    # Compute the family hub data that is used to generate the Pfam and cluster
+    # hub GNNs
+    my $hubs = new EFI::GNT::GNN::Hubs(gnn => $gnn, cooc_threshold => $opts->{cooc_threshold}, seq_cluster_id_map => $idMap);
+
+    # Mode 4b & 4c: Verify at least one non-singleton cluster hub has >= 2 sequences with ENA neighbors
+    if (not $hubs->hasQueryableClusterHubs()) {
+        my $msg = "No multi-node clusters in your SSN have sufficient linear genomic neighborhood context in ENA " .
+                  "(at least one cluster with >= 2 sequences having ENA neighbors is required to build a GNN).";
+        EFI::Exception->throw(
+            code         => EX_EFI_NO_GENOMIC_CONTEXT,
+            message      => $msg,
+            user_message => $msg,
+        );
+    }
+
+    # Save the GNN xgmml files
+    my $pfamHubWriter = new EFI::GNT::GNN::XgmmlWriter::PfamHub(output_file => $opts->{pfam_gnn}, gnt_anno => $gntAnno);
+    $pfamHubWriter->write($hubs);
+    my $clusterHubWriter = new EFI::GNT::GNN::XgmmlWriter::ClusterHub(output_file => $opts->{cluster_gnn}, gnt_anno => $gntAnno);
+    $clusterHubWriter->write($hubs);
+
+    # Save the various tables
+    my $tables = new EFI::GNT::GNN::TableWriter(hubs => $hubs, gnn => $gnn);
+    $tables->savePfamNeighborhoods($opts->{nb_pfam_list_dir}) if $opts->{nb_pfam_list_dir};
+    $tables->saveUnclassifiedIds("$opts->{nb_pfam_list_dir}/neighbor_pfam_no_fam") if $opts->{nb_pfam_list_dir};
+    $tables->saveClusterStatistics($opts->{hub_count}) if $opts->{hub_count};
+    $tables->savePfamCooccurrence($opts->{cooc_table}) if $opts->{cooc_table};
+    $tables->saveIdsWithNoContext($opts->{no_context}) if $opts->{no_context};
+
+    if ($opts->{gnd}) {
+        my $gnd = new EFI::GNT::GND();
+
+        # Get the title from the SSN or command line to store in the GND
+        my $title;
+        if (not $opts->{title} and $opts->{ssn}) {
+            # Only parse the start of the file to get the metadata
+            my $ssnParser = new EFI::SSN::XgmmlReader(xgmml_file => $opts->{ssn}, metadata_only => 1);
+            $ssnParser->parse();
+            $title = $ssnParser->getSsnMetadata()->{title};
+        } else {
+            $title = $opts->{title};
+        }
+
+        my $metadata = {
+            neighborhood_size => $opts->{nb_size},
+            coccurrence => $opts->{cooc_threshold},
+            name => $title,
+            type => "gnn",
+        };
+
+        my $clusterNames = {};
+        my %args = (network_type => $sequenceVersion, cluster_names => $clusterNames, sort_sequence_ids => 1);
+        $args{metanode_mapping} = $uniprotMapping if $uniprotMapping;
+        my $numSaved = $gnd->save($opts->{gnd}, $gnn, $metadata, %args);
+        if (not $numSaved) {
+            EFI::Exception->throw(
+                code         => EX_EFI_NO_GENOMIC_CONTEXT,
+                message      => "No genome neighborhood diagrams could be generated for the input SSN.",
+                user_message => "None of the sequences in your SSN have linear genomic neighborhood context in the ENA database.",
+            );
+        }
+    }
+
+    my $pfamHubStats = $pfamHubWriter->getStats();
+    my $clusterHubStats = $clusterHubWriter->getStats();
+
+    my %stats = ( file_stats => { pfam_hub => $pfamHubStats, cluster_hub => $clusterHubStats } );
+    save_stats($opts->{stats}, \%stats) if $opts->{stats};
+});
 
 
 
@@ -166,8 +221,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("ssn=s", 0, "path to the original SSN (used to get metadata)", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

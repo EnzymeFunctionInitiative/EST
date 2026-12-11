@@ -14,6 +14,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations;
 use EFI::Annotations::Fields;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_SOFTWARE EX_EFI_INVALID_SSN);
 
 
 use constant SSN_UNIPROT => "uniprot";
@@ -25,7 +27,11 @@ our @EXPORT = qw(get_network_type SSN_UNIPROT SSN_UNIREF90 SSN_UNIREF50 SSN_REPN
 
 
 sub get_network_type {
-    my $file = shift || die "Require SSN file";
+    my $file = shift || EFI::Exception->throw(code => EX_SOFTWARE, message => "Require SSN file");
+
+    if (not -f $file) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "SSN file '$file' does not exist");
+    }
 
     my $anno = new EFI::Annotations();
     my ($attrFields, $attrDisplay) = $anno->get_expandable_attr();
@@ -36,11 +42,18 @@ sub get_network_type {
     );
 
     my $ssnType = SSN_UNIPROT;
+    my $checkingForType = 0;
 
     # We read the XGMML file line-by-line until we've encountered a SSN attribute that
     # indicates the network type (e.g. if UniRef90 IDs field is present), or until the
     # first node has finished being read.
-    my $reader = XML::LibXML::Reader->new(location => $file) or die "cannot read $file";
+    my $reader = eval { XML::LibXML::Reader->new(location => $file) };
+    if ($@ || not $reader) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_SSN,
+            message => "Cannot read SSN XGMML file '$file': " . ($@ || $! || "invalid XML"),
+        );
+    }
     while ($reader->read) {
         # start tag, e.g. <node ...>
         if ($reader->nodeType == XML_READER_TYPE_ELEMENT) {

@@ -44,6 +44,7 @@ sub addImportOptions {
     $self->addOption("blast-output=s", 0, "output file to put BLAST results into; required for --mode blast", OPT_FILE);
     $self->addOption("domain=s", 0, "retrieve the family domain on each sequence; 'domain' retrieves the domain of the input family, 'n-terminal' or 'c-terminal' retrieve the portion of the sequence that is n-terminal or c-terminal to the family domain");
     $self->addOption("domain-family=s", 0, "the family to use when retrieving domains for Accession jobs only");
+    $self->addOption("min-sequences=i", 0, "minimum number of distinct sequences required after loading sources", OPT_VALUE, 0);
 }
 
 

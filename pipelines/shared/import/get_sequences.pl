@@ -8,70 +8,61 @@ use Time::HiRes;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Import::Config::Sequences;
 use EFI::Import::SequenceDB;
 use EFI::Import::Logger;
 use EFI::Util::FASTA qw(read_fasta_file);
 
 
+run_cli(sub {
+    my $logger = new EFI::Import::Logger();
+
+    my $optionParser = new EFI::Import::Config::Sequences();
+    my ($status, $help) = $optionParser->validateOptions();
+
+    if ($help) {
+        if ($status) {
+            print "$help\n";
+            exit(EX_OK);
+        }
+        print STDERR "$help\n";
+        exit(EX_USAGE);
+    }
+
+    my $config = $optionParser->getOptions();
 
 
-my $logger = new EFI::Import::Logger();
+    my $seqDb = new EFI::Import::SequenceDB(fasta_db => $config->{fasta_db});
 
-my $optionParser = new EFI::Import::Config::Sequences();
-my ($status, $help) = $optionParser->validateOptions();
-
-if ($help) {
-    print "$help\n";
-    exit(not $status); # if error, status is 0, so exit non zero to indicate to shell that there was a problem
-}
-
-my $config = $optionParser->getOptions();
+    # Populates the sequence structure with sequences from the sequence database
+    my $inputIdsFile = $config->{sequence_ids_file};
+    my $outputFile = $config->{output_sequence_file};
 
 
+    my $domainIdMap = {};
+    if ($config->{domain_id_map}) {
+        $domainIdMap = parseDomainIdMap($config->{domain_id_map});
+    }
 
 
-my $seqDb = new EFI::Import::SequenceDB(fasta_db => $config->{fasta_db});
-
-# Populates the sequence structure with sequences from the sequence database
-my $inputIdsFile = $config->{sequence_ids_file};
-my $outputFile = $config->{output_sequence_file};
-
-
-my $domainIdMap = {};
-if ($config->{domain_id_map}) {
-    $domainIdMap = parseDomainIdMap($config->{domain_id_map});
-}
+    my $userSequences = {};
+    if ($config->{user_sequence_file}) {
+        print "parsing seq file\n";
+        $userSequences = read_fasta_file($config->{user_sequence_file});
+    }
 
 
-my $userSequences = {};
-if ($config->{user_sequence_file}) {
-    print "parsing seq file\n";
-    $userSequences = read_fasta_file($config->{user_sequence_file});
-}
+    my $_start = time();
 
+    $logger->message("Retrieving the sequences from the IDs in $inputIdsFile from " . $config->{fasta_db});
+    my ($numIds, $allIds) = $seqDb->getSequences($inputIdsFile, $outputFile, $domainIdMap, $userSequences);
 
-my $_start = time();
+    my $_elapsed = int((time() - $_start) * 1000);
 
-$logger->message("Retrieving the sequences from the IDs in $inputIdsFile from " . $config->{fasta_db});
-my ($numIds, $allIds) = $seqDb->getSequences($inputIdsFile, $outputFile, $domainIdMap, $userSequences);
-
-my $_elapsed = int((time() - $_start) * 1000);
-
-if ($numIds == -1) {
-    $logger->message("Error retrieving FASTA sequences; unable to find BLAST programs");
-    exit(1);
-}
-
-$logger->message("Found $numIds IDs in FASTA file in $_elapsed ms"); 
-
-
-
-
-
-
-
-
+    $logger->message("Found $numIds IDs in FASTA file in $_elapsed ms");
+});
 
 
 #
@@ -89,7 +80,10 @@ $logger->message("Found $numIds IDs in FASTA file in $_elapsed ms");
 sub parseDomainIdMap {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read domain ID map file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read domain ID map file '$file': $!",
+    );
 
     my $header = <$fh>;
 
