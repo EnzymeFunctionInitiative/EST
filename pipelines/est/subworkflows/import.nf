@@ -1,6 +1,9 @@
 
 include { filter_ids; get_sequences; GET_SOURCE_IDS; get_sunburst_data; get_user_filter_file } from "../../shared/nextflow/sequence.nf"
 
+// Minimum distinct sequences required by EST (all-by-all comparison requires at least one pair)
+MIN_SEQUENCES = 2
+
 process cat_fasta_files {
     publishDir params.final_output_dir, mode: 'copy'
     input:
@@ -15,15 +18,15 @@ process cat_fasta_files {
         $cat_cmd
         perl $projectDir/import/append_blast_query.pl --blast-query-file ${input_file} --output-sequence-file all_sequences.fasta
 
-        # Enforce at least 2 sequences before all-by-all BLAST
-        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences 2 --mode ${params.import_mode}
+        # Enforce minimum sequence count before all-by-all BLAST
+        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences ${MIN_SEQUENCES} --mode ${params.import_mode}
         """
     } else {
         """
         $cat_cmd
 
-        # Enforce at least 2 sequences before all-by-all BLAST
-        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences 2 --mode ${params.import_mode}
+        # Enforce minimum sequence count before all-by-all BLAST
+        perl $projectDir/../shared/import/validate_fasta.pl --fasta all_sequences.fasta --min-sequences ${MIN_SEQUENCES} --mode ${params.import_mode}
         """
     }
 }
@@ -59,12 +62,12 @@ process import_fasta {
 workflow IMPORT_AND_FILTER {
     main:
         // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-        source_data = GET_SOURCE_IDS(2)
+        source_data = GET_SOURCE_IDS(MIN_SEQUENCES)
 
         user_filter_file = get_user_filter_file()
 
         // Filter on all sequence IDs including UniRef, and including IDs in FASTA files
-        sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, 2)
+        sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, MIN_SEQUENCES)
 
         // Get sunburst data for all sequence IDs, after filtering
         get_sunburst_data(sequence_id_files.accession_table, sequence_id_files.sequence_metadata)

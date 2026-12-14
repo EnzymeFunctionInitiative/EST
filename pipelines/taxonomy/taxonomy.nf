@@ -4,6 +4,9 @@ include { create_blast_db } from "../shared/nextflow/blast.nf"
 include { visualize_length_histograms } from "../shared/nextflow/reporting.nf"
 include { writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
+// Minimum surviving sequences required by the Taxonomy pipeline
+MIN_SEQUENCES = 1
+
 process process_sunburst_stats {
     publishDir params.final_output_dir, mode: 'copy'
     input:
@@ -42,13 +45,13 @@ workflow {
     writeRunInfo()
 
     // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-    source_data = GET_SOURCE_IDS(1)
+    source_data = GET_SOURCE_IDS(MIN_SEQUENCES)
 
     user_filter_file = get_user_filter_file()
 
     // Filter on all sequence IDs including UniRef, and including IDs in FASTA files.
     // The last parameter is empty (used only for generatessn)
-    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, 1)
+    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, MIN_SEQUENCES)
 
     // Get sunburst data for all sequence IDs, after filtering
     sunburst_data = get_sunburst_data(sequence_id_files.accession_table, sequence_id_files.sequence_metadata)
