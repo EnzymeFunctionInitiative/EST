@@ -24,37 +24,10 @@ def add_args(parser: argparse.ArgumentParser):
     common_parser.add_argument("--cdhit-memory-limit", type=int, help="Hard limit to CD-HIT memory usage. Units of MB.")
     common_parser.add_argument("--blast-num-matches", type=int, help="Maximum number of matches returned by BLAST for the all-by-all computation")
     common_parser.add_argument("--blast-evalue", help="Cutoff E value to use in all-by-all BLAST")
-    common_parser.add_argument(
-        "--all-by-all-engine",
-        type=lambda s: s.strip().lower(),
-        choices=["blast", "blast+", "blastplus", "diamond", "mmseqs2"],
-        help="All-by-all sequence similarity search engine (default: blast)",
-    )
-    common_parser.add_argument(
-        "--all-by-all-sensitivity",
-        type=lambda s: s.strip().lower(),
-        choices=[
-            "default",
-            "faster",
-            "fast",
-            "mid-sensitive",
-            "sensitive",
-            "more-sensitive",
-            "very-sensitive",
-            "ultra-sensitive",
-        ],
-        help="DIAMOND sensitivity level for all-by-all search (default: default)",
-    )
-    common_parser.add_argument(
-        "--all-by-all-max-hits",
-        type=int,
-        help="Maximum number of target sequences/alignments retained per query across all AxA search engines",
-    )
-    common_parser.add_argument(
-        "--all-by-all-extra-args",
-        type=str,
-        help="Optional extra engine-specific CLI arguments passed to the all-by-all search tool",
-    )
+    common_parser.add_argument("--all-by-all-engine", type=lambda s: s.strip().lower(), choices=["blast", "blast+", "blastplus", "diamond", "mmseqs2"], help="All-by-all sequence similarity search engine (default: blast)")
+    common_parser.add_argument("--all-by-all-sensitivity", type=lambda s: s.strip().lower(), choices=["default", "faster", "fast", "mid-sensitive", "sensitive", "more-sensitive", "very-sensitive", "ultra-sensitive"], help="DIAMOND sensitivity level for all-by-all search (default: default)")
+    common_parser.add_argument("--all-by-all-max-hits", type=int, help="Maximum number of target sequences/alignments retained per query across all AxA search engines")
+    common_parser.add_argument( "--all-by-all-extra-args", type=str, help="Optional extra engine-specific CLI arguments passed to the all-by-all search tool")
     common_parser.add_argument("--sequence-version", type=str, choices=["uniprot", "uniref90", "uniref50"])
     common_parser.add_argument("--filter", action="append", type=str, help="Filter sequences, use multiple times to indicate filter types")
     common_parser.add_argument("--families", type=str, help="Comma-separated list of families to add")
