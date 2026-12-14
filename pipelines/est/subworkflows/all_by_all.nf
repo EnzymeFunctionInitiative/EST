@@ -12,6 +12,7 @@ include {
     create_diamond_db;
     create_mmseqs2_db;
     normalizeAllByAllEngine;
+    prereduce_blast_results;
     resolveAllByAllMaxHits;
     resolveDiamondSensitivityFlag;
     restore_condensed;
@@ -55,20 +56,23 @@ workflow ALL_BY_ALL {
         // Run engine-specific database creation (when needed) and all-by-all search
         if (axa_engine == "blast") {
             axa_input = blastdb.combine(fasta_shards.transpose(), by: 0)
-            blast_fractions = all_by_all_blast(axa_input).groupTuple()
+            blast_tabs = all_by_all_blast(axa_input)
         } else if (axa_engine == "blast+") {
             blastplus_db = create_blastplus_db(blast_input_fasta)
             axa_input = blastplus_db.combine(fasta_shards.transpose(), by: 0)
-            blast_fractions = all_by_all_blastplus(axa_input).groupTuple()
+            blast_tabs = all_by_all_blastplus(axa_input)
         } else if (axa_engine == "diamond") {
             diamond_db = create_diamond_db(blast_input_fasta)
             axa_input = diamond_db.combine(fasta_shards.transpose(), by: 0)
-            blast_fractions = all_by_all_diamond(axa_input).groupTuple()
+            blast_tabs = all_by_all_diamond(axa_input)
         } else if (axa_engine == "mmseqs2") {
             mmseqs2_db = create_mmseqs2_db(blast_input_fasta)
             axa_input = mmseqs2_db.combine(fasta_shards.transpose(), by: 0)
-            blast_fractions = all_by_all_mmseqs2(axa_input).groupTuple()
+            blast_tabs = all_by_all_mmseqs2(axa_input)
         }
+
+        // Shared post-alignment transcode + lexicographical sort per shard
+        blast_fractions = prereduce_blast_results(blast_tabs).groupTuple()
 
         // Eliminate duplicates
         top_triangle_parquet = blastreduce(blast_fractions.join(fasta_lengths_parquet))

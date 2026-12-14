@@ -520,3 +520,36 @@ process sort_and_split_fasta {
     """
 }
 
+process prereduce_blast_results {
+    label 'APP_duckdb'
+
+    cpus params.blastp_threads
+    memory params.blastp_memory_limit
+
+    input:
+        tuple val(fid), path(blast_tab)
+
+    output:
+        tuple val(fid), path("${blast_tab.baseName}.sorted.parquet")
+
+    script:
+    def out_prefix = blast_tab.baseName // e.g. "all_sequences.fasta_001.tab" -> "all_sequences.fasta_001"
+    """
+    # transcode to parquet for speed, creates <out_prefix>.parquet
+    python $projectDir/../shared/axa_blast/transcode_blast.py --blast-output ${blast_tab}
+
+    # in each row, ensure that qseqid < sseqid lexicographically
+    DUCKDB_TEMP="${params.duckdb_temp_dir}/duckdb-${task.index}-\$(date +%s)-\$\$"
+    trap 'rm -rf "\${DUCKDB_TEMP}"' EXIT
+
+    python $projectDir/../shared/axa_blast/render_prereduce_sql_template.py \
+        --blast-output ${out_prefix}.parquet \
+        --sql-template $projectDir/../shared/templates/prereduce-template.sql \
+        --output-file ${out_prefix}.sorted.parquet \
+        --duckdb-memory-limit "${memoryBudget(task.memory).toMega()}MiB" \
+        --duckdb-n-threads ${task.cpus} \
+        --duckdb-temp-dir \${DUCKDB_TEMP} \
+        --sql-output-file prereduce.sql
+    duckdb < prereduce.sql
+    """
+}
