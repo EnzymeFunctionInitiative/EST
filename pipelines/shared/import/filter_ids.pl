@@ -56,7 +56,7 @@ run_cli(sub {
     my $seqData = new EFI::Sequence::Collection();
     $seqData->load($opts->{source_meta_file}, $opts->{source_ids_file}, sequence_version => $opts->{sequence_version});
 
-    my $initialCount = scalar($seqData->getSequenceIds());
+    my $initialCount = @{ $seqData->getSequenceIds() };
 
     my %defaultFilterArgs = (dbh => $dbh);
 
