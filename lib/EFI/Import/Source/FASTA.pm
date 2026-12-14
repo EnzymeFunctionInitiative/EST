@@ -14,8 +14,11 @@ use lib dirname(abs_path(__FILE__)) . "/../../../"; # Import libs
 use parent qw(EFI::Import::Source);
 
 use EFI::Annotations::Fields qw(FIELD_SEQ_LEN_KEY :source);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT);
 
 use EFI::Sequence::Type qw(make_unknown_sequence);
+use EFI::Util::FASTA qw(validate_protein_sequence);
 use EFI::Util::FASTA::Headers;
 
 
@@ -100,7 +103,10 @@ sub saveSeqMapping {
     my $self = shift;
     my $data = shift;
 
-    open my $fh, ">", $self->{map_file} or die "Unable to write to map file $self->{map_file}: $!";
+    open my $fh, ">", $self->{map_file} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to map file $self->{map_file}: $!",
+    );
 
     $fh->print(join("\t", "Sequence_ID", "Line_Number"), "\n");
 
@@ -153,7 +159,10 @@ sub parseFasta {
         $meta->{$id}->{Query_IDs} = $mapResult->{query_id} if $isUniprot;
     };
 
-    open my $fastaFh, "<", $self->{fasta} or die "Unable to read FASTA file $self->{fasta}: $!";
+    open my $fastaFh, "<", $self->{fasta} or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read FASTA file $self->{fasta}: $!",
+    );
 
     my $curId = "";
     my $seqCount = 0;
@@ -197,13 +206,22 @@ sub parseFasta {
         if (not $seq->{$id}) {
             delete $seq->{$id};
             delete $headerLineMap->{$id};
+            delete $meta->{$id};
             $headerCount--;
+        } else {
+            validate_protein_sequence($seq->{$id}, $id);
         }
     }
 
+    # Recompute exact distinct non-empty sequence counts (fixes stale $seqCount after empty/duplicate deletion)
+    $seqCount = scalar keys %$seq;
+    $numMatched = scalar grep { exists $meta->{$_} && exists $meta->{$_}->{Query_IDs} } keys %$seq;
+    my $numUnmatched = $seqCount - $numMatched;
+    $numUnmatched = 0 if $numUnmatched < 0;
+
     $self->addStatsValue("num_headers", $headerCount);
     $self->addStatsValue("num_matched", $numMatched);
-    $self->addStatsValue("num_unmatched", $seqCount - $numMatched);
+    $self->addStatsValue("num_unmatched", $numUnmatched);
 
     return ($headerLineMap, $seq, $meta, $seqCount);
 }

@@ -1,7 +1,14 @@
-
 import argparse
-import json
+import os
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
 from pyEFI.BioHMMLogo import BioHMMLogo
+from pyEFI.exit_codes import EFICantCreatError, run_cli
+
 
 def convert_hmm_to_skylign_json(hmm_path, output_json_path, output_png_path):
     """
@@ -19,15 +26,29 @@ def convert_hmm_to_skylign_json(hmm_path, output_json_path, output_png_path):
     """
     logo = BioHMMLogo(hmm_path)
     logo_json = logo.as_json()
-    with open(output_json_path, "w") as fh:
-        fh.write(logo_json)
-    logo_png = logo.as_png()
-    logo_png.save(output_png_path)
+    try:
+        with open(output_json_path, "w") as fh:
+            fh.write(logo_json)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to write Skylign JSON '{output_json_path}': {e}") from e
 
-if __name__ == "__main__":
+    logo_png = logo.as_png()
+    try:
+        logo_png.save(output_png_path)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to write Skylign PNG '{output_png_path}': {e}") from e
+
+
+@run_cli
+def main():
     parser = argparse.ArgumentParser(description="Convert HMM output from HMMER into a JSON structure that can be used by Skylign for visualization")
     parser.add_argument("--hmm", required=True, type=str, help="Path to the input HMM file")
     parser.add_argument("--json", required=True, type=str, help="Path to the output JSON file")
     parser.add_argument("--png", required=True, type=str, help="Path to the output PNG file")
     args = parser.parse_args()
     convert_hmm_to_skylign_json(args.hmm, args.json, args.png)
+
+
+if __name__ == "__main__":
+    main()
+

@@ -4,6 +4,9 @@ package EFI::Import::Sunburst;
 use strict;
 use warnings;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_CANTCREAT);
+
 
 sub new {
     my $class = shift;
@@ -30,7 +33,10 @@ sub saveToFile {
     my $self = shift;
     my $outputFile = shift;
 
-    open my $fh, ">", $outputFile or die "Unable to write to $outputFile: $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to '$outputFile': $!",
+    );
 
     $fh->print(join("\t", "UniProt_ID", "UniRef90_ID", "UniRef50_ID"), "\n");
     foreach my $id (sort keys %{ $self->{id_data} }) {

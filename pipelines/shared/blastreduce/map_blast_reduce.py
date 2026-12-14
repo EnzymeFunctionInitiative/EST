@@ -1,9 +1,20 @@
 import argparse
 import duckdb
-import glob
 import os
+import sys
 
-def get_args() -> argparse.ArgumentParser:
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFINoInputError,
+    run_cli,
+)
+
+def get_args() -> argparse.Namespace:
     """
     Obtain the command line arguments.
 
@@ -12,8 +23,8 @@ def get_args() -> argparse.ArgumentParser:
         argparse Namespace containing the input parameters and output file path
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--blast-output", type=str, nargs="+", help="Path to directory containing the BLAST output files")
-    parser.add_argument("--fasta-length-parquet", type=str, help="Path to the FASTA file to transcode")
+    parser.add_argument("--blast-output", type=str, nargs="+", required=True, help="Path to directory containing the BLAST output files")
+    parser.add_argument("--fasta-length-parquet", type=str, required=True, help="Path to the FASTA file to transcode")
     parser.add_argument("--duckdb-memory-limit", type=str, default="4GB", help="Soft limit on DuckDB memory usage")
     parser.add_argument("--duckdb-n-threads", type=int, default=1, help="Number of threads to use")
     parser.add_argument("--duckdb-compression", type=str, default="zstd", help="Type of compression to use in temporary files")
@@ -67,7 +78,16 @@ def load_input(args: argparse.Namespace, conn: duckdb.DuckDBPyConnection):
         conn
             duckdb connection object
     """
-    os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    if not os.path.isfile(args.fasta_length_parquet):
+        raise EFINoInputError(f"FASTA length Parquet file '{args.fasta_length_parquet}' does not exist")
+    missing = [p for p in args.blast_output if not os.path.exists(p)]
+    if missing:
+        raise EFINoInputError(f"BLAST output Parquet file(s) do not exist: {', '.join(missing)}")
+
+    try:
+        os.makedirs(args.duckdb_temp_dir, exist_ok=True)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to create DuckDB temp directory '{args.duckdb_temp_dir}': {e}") from e
 
     print("Loading sequence lengths...")
     conn.execute(f"CREATE TABLE seq_lens AS SELECT * FROM read_parquet('{args.fasta_length_parquet}');")
@@ -156,8 +176,18 @@ def merge_and_sort(args: argparse.Namespace, conn: duckdb.DuckDBPyConnection):
     conn.execute(final_query)
 
 
-if __name__ == "__main__":
+@run_cli
+def main():
     args = get_args()
     conn = connect_duckdb(args)
-    load_input(args, conn)
-    merge_and_sort(args, conn)
+    try:
+        load_input(args, conn)
+        merge_and_sort(args, conn)
+    except duckdb.OutOfRangeException as e:
+        raise EFIDataError(f"Invalid sequence length or numeric range during BLAST reduction: {e}") from e
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

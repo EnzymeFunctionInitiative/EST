@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations::Fields 'INPUT_SEQ_ID';
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_CANTCREAT);
 
 
 sub new {
@@ -17,7 +19,10 @@ sub new {
 
     my $self = {};
     bless($self, $class);
-    $self->{config} = $args{config} // die "Fatal error: unable to create type: missing config arg";
+    $self->{config} = $args{config} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Fatal error: unable to create type: missing config arg",
+    );
     $self->{sunburst} = $args{sunburst};
     $self->{stats} = $args{stats};
 
@@ -34,8 +39,14 @@ sub saveSequenceIdData {
     my $metaFile = $self->{config}->getConfigValue("output_metadata_file");
     my $idFile = $self->{config}->getConfigValue("sequence_ids_file");
 
-    open my $metaFh, ">", $metaFile or die "Unable to write to seq meta file $metaFile: $!";
-    open my $idFh, ">", $idFile or die "Unable to write to id file $idFile: $!";
+    open my $metaFh, ">", $metaFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to seq meta file '$metaFile': $!",
+    );
+    open my $idFh, ">", $idFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to id file '$idFile': $!",
+    );
 
     $metaFh->print(join("\t", "UniProt_ID", "Attribute", "Value"), "\n");
 
@@ -46,7 +57,7 @@ sub saveSequenceIdData {
         $self->saveSingleSequenceMetadata($metaFh, $id, $seqData->{meta}->{$id}) if $seqData->{meta}->{$id};
     }
 
-    close $idFile;
+    close $idFh;
     close $metaFh;
 
     $self->{sunburst}->saveToFile($self->{config}->getConfigValue("output_sunburst_ids_file")) if $self->{sunburst};

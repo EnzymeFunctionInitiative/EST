@@ -10,6 +10,9 @@ use XML::Writer;
 use IO::File;
 use Data::Dumper;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
+
 use constant METADATA_READER => "att";
 use constant NODE_READER => "node";
 use constant EDGE_READER => "edge";
@@ -312,7 +315,7 @@ sub writeNodes {
         my $value = shift;
     
         unless ($type eq 'string' or $type eq 'integer' or $type eq 'real') {
-            die "Invalid GNN type $type\n";
+            EFI::Exception->throw(code => EX_SOFTWARE, message => "Invalid GNN type '$type'");
         }
     
         $writer->emptyTag('att', 'name' => $name, 'type' => $type, 'value' => $value);
@@ -325,7 +328,7 @@ sub writeNodes {
         my $toSortOrNot = shift;
     
         unless ($type eq 'string' or $type eq 'integer' or $type eq 'real') {
-            die "Invalid GNN type $type\n";
+            EFI::Exception->throw(code => EX_SOFTWARE, message => "Invalid GNN type '$type'");
         }
         
         my @values;

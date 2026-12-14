@@ -13,11 +13,7 @@ $VERSION     = 1.00;
 
 sub usesSlurm {
     my $usesSlurm = `which sbatch 2>/dev/null`;
-    if (length $usesSlurm > 0) {
-        return 1;
-    } else {
-        return 0;
-    }
+    return ($? == 0 && defined $usesSlurm && length($usesSlurm) > 0) ? 1 : 0;
 }
 
 sub getSchedulerType {
@@ -38,9 +34,12 @@ sub getLmod {
 
     use Capture::Tiny qw(capture);
 
+    my $status = 0;
     my ($out, $err) = capture {
         `source /etc/profile; module -t avail`;
+        $status = $?;
     };
+    return $default if $status != 0;
     my @py2 = grep m{$pattern}, (split m/[\n\r]+/s, $err);
 
     return scalar @py2 ? $py2[0] : $default;
@@ -50,17 +49,19 @@ sub checkNetworkType {
     my $file = shift;
     my ($type, $isDomain) = ("UniProt", 0);
 
-    if ($file =~ m/.zip$/) {
-        $file = "unzip -c $file | sed '/<\\/node>/q' |";
+    my $fh;
+    my $success;
+    if ($file =~ m/\.zip$/i) {
+        $success = open($fh, "-|", "unzip", "-p", $file);
+    } else {
+        $success = open($fh, "<", $file);
     }
-
-    my $success = open FILE, $file;
     if (not $success) {
         warn "Unable to scan input SSN $file for type: $!";
         return (0, 0);
     }
 
-    while (<FILE>) {
+    while (<$fh>) {
         if (m/<node .*label="([^"]+)"/) {
             $isDomain = ($1 =~ m/:/);
         } elsif (m/<\/node/) {
@@ -70,7 +71,7 @@ sub checkNetworkType {
         }
     }
 
-    close FILE;
+    close $fh;
 
     return ($type, $isDomain);
 }

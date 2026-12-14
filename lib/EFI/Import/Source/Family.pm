@@ -10,6 +10,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../../";
 use parent qw(EFI::Import::Source);
 
 use EFI::Annotations::Fields qw(:source :annotations);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_USAGE);
 use EFI::Import::Domains;
 use EFI::Import::Util;
 use EFI::Sequence::Type qw(:types);
@@ -151,18 +153,33 @@ sub getFamilyNames {
 
     my %tables;
     my @clans;
+    my @invalid;
 
     foreach my $e (@{ $self->{fams} }) {
         my @p = split(m/,/, uc($e));
         foreach my $p (@p) {
-            if ($p =~ m/^IPR/) {
+            $p =~ s/^\s+|\s+$//g;
+            next unless length($p);
+            if ($p =~ m/^IPR\d+$/) {
                 push @{ $tables{INTERPRO} }, $p;
-            } elsif ($p =~ m/^PF/) {
+            } elsif ($p =~ m/^PF\d+$/) {
                 push @{ $tables{PFAM} }, $p;
-            } elsif ($p =~ m/^CL/) {
+            } elsif ($p =~ m/^CL\d+$/) {
                 push @clans, $p;
+            } else {
+                push @invalid, $p;
             }
         }
+    }
+
+    if (@invalid) {
+        my $msg = "Unrecognized or unsupported protein family ID(s): " . join(", ", @invalid) .
+                  ". Supported formats are Pfam (PF#####), InterPro (IPR######), and Pfam Clans (CL####).";
+        EFI::Exception->throw(
+            code         => EX_USAGE,
+            message      => $msg,
+            user_message => $msg,
+        );
     }
 
     push @{ $tables{PFAM} }, $self->{import_util}->retrieveFamiliesForClans(@clans);

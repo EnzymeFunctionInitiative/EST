@@ -8,6 +8,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../../";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::IdMapping;
 use EFI::IdMapping::Util qw(check_id_type UNKNOWN UNIPROT);
 
@@ -24,7 +26,10 @@ sub new {
     my $self = {};
     bless $self, $class;
 
-    $self->{dbh} = $args{efi_dbh} // die "Require efi_dbh argument for EFI::Util::FASTA::Headers";
+    $self->{dbh} = $args{efi_dbh} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require efi_dbh argument for EFI::Util::FASTA::Headers",
+    );
     $self->{id_mapper} = new EFI::IdMapping(efi_dbh => $args{efi_dbh});
 
     return $self;

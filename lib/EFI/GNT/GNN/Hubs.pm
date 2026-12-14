@@ -7,6 +7,9 @@ use warnings;
 use List::Util qw(sum);
 use Scalar::Util qw(looks_like_number);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_USAGE);
+
 
 use constant NONE_PFAM => "none";
 use constant FILTER_COOCCURRENCE => 1;
@@ -21,8 +24,8 @@ sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require EFI::GNT::GNN gnn argument" if not $args{gnn};
-    die "Require seq_cluster_id_map argument" if not $args{seq_cluster_id_map};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require EFI::GNT::GNN gnn argument") if not $args{gnn};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require seq_cluster_id_map argument") if not $args{seq_cluster_id_map};
 
     my $self = {};
     bless $self, $class;
@@ -46,7 +49,10 @@ sub new {
     } elsif ($args{cooc_threshold} >= 0 and $args{cooc_threshold} <= 1) {
         $self->{cooc_threshold} = $args{cooc_threshold};
     } else {
-        die "cooc_threshold is outside of range (>= 0 and <= 1)";
+        EFI::Exception->throw(
+            code    => EX_USAGE,
+            message => "cooc_threshold ($args{cooc_threshold}) is outside of valid range (>= 0 and <= 1)",
+        );
     }
 
     $self->compute($args{gnn});
@@ -101,6 +107,18 @@ sub compute {
 
     $self->computePfamHubs();
     $self->computeClusterHubs();
+}
+
+
+# public: returns true if at least one non-singleton cluster hub has >= 2 sequences with neighbors
+sub hasQueryableClusterHubs {
+    my $self = shift;
+    for my $clusterNum (keys %{ $self->{cluster_pfam} }) {
+        next if $clusterNum == 0;
+        my $numWithNeighbors = $self->{cluster_pfam}->{$clusterNum}->{num_ids_with_neighbors} // 0;
+        return 1 if $numWithNeighbors >= 2;
+    }
+    return 0;
 }
 
 

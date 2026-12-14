@@ -9,44 +9,47 @@ use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Database;
 use EFI::Annotations;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT EX_CANTCREAT);
 use EFI::SSN::Util::ID qw(resolve_mapping parse_cluster_map_file parse_metanode_map_file);
 use EFI::Options;
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
+
+    my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
+    my $dbh = $db->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => $db->getErrorCode(),
+            message => "Error connecting to database '$opts->{db_name}': " . $db->getError(),
+        );
+    }
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
 
-my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
-my $dbh = $db->getHandle();
-if (not $dbh) {
-    die "Error connecting to database: " . $db->getError() . "\n";
-}
+    # Determine if the IDs provided are UniRef or RepNode and if so get the input file contents
+    # that maps UniRef ID to UniProt ID
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
+    # Expand the metanodes
+    $clusterToId = resolve_mapping($clusterToId, $idType, $sourceIdMap);
 
+    # Get a mapping of cluster number to color
+    my $colorMap = {};
+    if ($opts->{cluster_color_map}) {
+        $colorMap = parseColorMap($opts->{cluster_color_map});
+    }
 
+    # Retrieve metadata
+    my $annoData = getAnnotationData($clusterToId, $dbh);
 
-my ($clusterToId) = parse_cluster_map_file($opts->{cluster_map});
-
-# Determine if the IDs provided are UniRef or RepNode and if so get the input file contents
-# that maps UniRef ID to UniProt ID
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
-
-# Expand the metanodes
-$clusterToId = resolve_mapping($clusterToId, $idType, $sourceIdMap);
-
-# Get a mapping of cluster number to color
-my $colorMap = {};
-if ($opts->{cluster_color_map}) {
-    $colorMap = parseColorMap($opts->{cluster_color_map});
-}
-
-# Retrieve metadata
-my $annoData = getAnnotationData($clusterToId, $dbh);
-
-# Save mapping table
-saveMappingData($opts->{mapping_table}, $opts->{swissprot_table}, $clusterToId, $colorMap, $annoData);
+    # Save mapping table
+    saveMappingData($opts->{mapping_table}, $opts->{swissprot_table}, $clusterToId, $colorMap, $annoData);
+});
 
 
 
@@ -90,14 +93,20 @@ sub saveMappingData {
     # Conditionally write to map file
     my $fh;
     if ($mapFile) {
-        open $fh, ">", $mapFile or die "Unable to write to mapping table '$mapFile': $!";
+        open $fh, ">", $mapFile or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to write to mapping table '$mapFile': $!",
+        );
         $fh->print(join("\t", "UniProt ID", "Cluster Number", "Cluster Color", "Taxonomy ID", "Species"), "\n");
     }
 
     # Conditionally write to swissprot table file
     my $spfh;
     if ($swissprotMapFile) {
-        open $spfh, ">", $swissprotMapFile or die "Unable to write to swissprot table '$swissprotMapFile': $!";
+        open $spfh, ">", $swissprotMapFile or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to write to swissprot table '$swissprotMapFile': $!",
+        );
         $spfh->print(join("\t", "Cluster Number", "Metanode UniProt ID", "SwissProt Annotations"), "\n");
     }
 
@@ -178,7 +187,10 @@ sub parseColorMap {
 
     my $colorMap = {};
 
-    open my $fh, "<", $mapFile or die "Unable to open color mapping file '$mapFile' for reading: $!";
+    open my $fh, "<", $mapFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open color mapping file '$mapFile' for reading: $!",
+    );
 
     while (my $line = <$fh>) {
         chomp $line;
@@ -207,8 +219,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("db-name=s", 1, "name of the EFI database to connect to for retrieving annotations");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

@@ -6,6 +6,9 @@ use warnings;
 
 use JSON;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_DATAERR EX_CANTCREAT);
+
 
 sub new {
     my $class = shift;
@@ -39,7 +42,10 @@ sub save {
 
     my $json = JSON->new->allow_nonref->pretty->encode($self->{stats});
 
-    open my $fh, ">", $outputFile or die "Unable to write to $outputFile: $!";
+    open my $fh, ">", $outputFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to statistics file '$outputFile': $!",
+    );
     $fh->print($json);
     close $fh;
 }
@@ -55,14 +61,23 @@ sub load {
     }
 
     my $inputData = "";
-    open my $fh, "<", $inputFile or die "Unable to read statistics file '$inputFile': $!";
+    open my $fh, "<", $inputFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read statistics file '$inputFile': $!",
+    );
     while (my $line = <$fh>) {
         chomp $line;
         $inputData .= $line;
     }
     close $fh;
 
-    my $data = JSON->new->decode($inputData);
+    my $data = eval { JSON->new->decode($inputData) };
+    if ($@ || ref($data) ne "HASH") {
+        EFI::Exception->throw(
+            code    => EX_DATAERR,
+            message => "Invalid JSON in statistics file '$inputFile': " . ($@ || "expected JSON object"),
+        );
+    }
 
     $self->{stats} = $data;
 }

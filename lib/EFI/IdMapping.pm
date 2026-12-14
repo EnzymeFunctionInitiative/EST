@@ -8,6 +8,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::IdMapping::Util qw(check_id_type :ids);
 use EFI::Database::Util;
 
@@ -18,7 +20,10 @@ sub new {
     my $self = {};
     bless($self, $class);
 
-    $self->{dbh} = $args{efi_dbh} // die "Require efi_dbh database handle argument for EFI::IdMapping";
+    $self->{dbh} = $args{efi_dbh} // EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require efi_dbh database handle argument for EFI::IdMapping",
+    );
     $self->{validate_uniprot} = $args{validate_uniprot} // 1;
 
     return $self;

@@ -2,6 +2,9 @@
 include { filter_ids; get_sunburst_data; get_user_filter_file } from "../shared/nextflow/sequence.nf"
 include { memoryBudget; prepareJobName; prepareSsnFilename; merge_stats; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
+// Minimum surviving sequences required by GenerateSSN after filtering
+MIN_SEQUENCES = 1
+
 process import_data {
     input:
         path existing_blast_output
@@ -318,7 +321,7 @@ workflow {
     // Filter sequences out by length or other criteria (e.g. fragment, taxonomy).
     // 'auto' is used as the sequence version so that the code automatically detects what
     // the type is based on the attributes present in the sequence metadata file.
-    final_ids = filter_ids(input_data.source_ids, input_data.seq_meta_file, input_data.stats, explicit_ids_file, user_filter_file, 'auto')
+    final_ids = filter_ids(input_data.source_ids, input_data.seq_meta_file, input_data.stats, explicit_ids_file, user_filter_file, 'auto', MIN_SEQUENCES)
 
     // Get sunburst data for sequence IDs, after filtering; we don't use the est.nf output
     // because of applying filtering

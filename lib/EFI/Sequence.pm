@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../";
 
 use EFI::Annotations::Fields qw(ANNO_ROW_SEP);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 
 sub new {
@@ -16,7 +18,7 @@ sub new {
     my $id = shift;
     my %args = @_;
 
-    die "Require id argument" if not $id;
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require id argument") if not $id;
 
     my $self = { id => $id, attr => {}, seq => "" };
     bless($self, $class);
@@ -43,7 +45,7 @@ sub getId {
 # public
 sub getAttribute {
     my $self = shift;
-    my $attr = shift || die "Require attribute name";
+    my $attr = shift || EFI::Exception->throw(code => EX_SOFTWARE, message => "Require attribute name");
     my $doUnpack = shift || 0;
     my $val = $self->{attr}->{$attr};
     return "" if not $val;

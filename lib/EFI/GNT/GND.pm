@@ -10,6 +10,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../..";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_CANTCREAT EX_IOERR EX_PROTOCOL);
 use EFI::GNT::GND::Schema qw(:schema);
 use EFI::GNT::GND::Uniref;
 use EFI::GNT::GND::Util;
@@ -44,9 +46,7 @@ sub save {
 
     my $blastEValues = $args{blast_evalues} // {};
 
-    if (not $self->initializeDatabase($gndFile, $networkType)) {
-        return 0;
-    }
+    $self->initializeDatabase($gndFile, $networkType);
 
     $self->{uniref} = new EFI::GNT::GND::Uniref(dbh => $self->{dbh}, db_util => $self->{util});
 
@@ -72,7 +72,13 @@ sub save {
         $self->{uniref}->insertUnirefMapping($clusterData, $networkType, $uniref50IdMapping, $uniref90IdMapping, $idIndexMap, $idClusterMap);
     }
 
-    $self->{dbh}->commit();
+    eval { $self->{dbh}->commit(); };
+    if ($@) {
+        EFI::Exception->throw(
+            code    => EX_IOERR,
+            message => "Failed to commit GND SQLite database '$gndFile': $@",
+        );
+    }
 
     my $numIds = scalar keys %$idIndexMap;
     return $numIds;
@@ -90,23 +96,39 @@ sub save {
 #    $networkType - type of the input network, e.g. UniProt or UniRef
 #
 # Returns:
-#    0 if failed, non-zero if success
+#    non-zero on success; throws EFI::Exception (73/74) on SQLite initialization error
 #
 sub initializeDatabase {
     my $self = shift;
     my $gndFile = shift;
     my $networkType = shift;
 
-    $self->{dbh} = DBI->connect("DBI:SQLite:dbname=$gndFile", "", "");
-    return 0 if not $self->{dbh};
-
-    # Turn on transactions (e.g. don't automatically commit after every insert)
-    $self->{dbh}->{AutoCommit} = 0;
+    eval {
+        $self->{dbh} = DBI->connect(
+            "DBI:SQLite:dbname=$gndFile", "", "",
+            { RaiseError => 1, PrintError => 0, AutoCommit => 0 },
+        );
+    };
+    if ($@ || not $self->{dbh}) {
+        my $err = $@ || $DBI::errstr || "Unknown SQLite error";
+        EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to create GND SQLite database '$gndFile': $err",
+        );
+    }
 
     $self->{util} = new EFI::GNT::GND::Util(dbh => $self->{dbh});
 
     $self->{schema} = new EFI::GNT::GND::Schema(network_type => $networkType, dbh => $self->{dbh});
-    return $self->{schema}->initializeDatabase();
+    my $ok = eval { $self->{schema}->initializeDatabase() };
+    if ($@ || not $ok) {
+        my $err = $@ || $self->{dbh}->errstr || "Schema initialization failed";
+        EFI::Exception->throw(
+            code    => EX_IOERR,
+            message => "Unable to initialize GND SQLite schema in '$gndFile': $err",
+        );
+    }
+    return 1;
 }
 
 
@@ -389,9 +411,12 @@ sub insertNeighbors {
         my $vals = join(", ", @vals);
         my $sql = "INSERT INTO " . NEIGHBOR_TABLE . " ($colNames) VALUES ($vals)";
 
-        my $sth = $self->{dbh}->prepare($sql);
-        if (not $sth) {
-            die "Error preparing SQL query for inserting neighbors ($sql)";
+        my $sth = eval { $self->{dbh}->prepare($sql) };
+        if ($@ || not $sth) {
+            EFI::Exception->throw(
+                code    => EX_PROTOCOL,
+                message => "Error preparing SQL query for inserting neighbors ($sql): " . ($@ || $self->{dbh}->errstr || ""),
+            );
         }
         $self->{insert_neighbor_sth} = $sth;
     }
@@ -447,9 +472,12 @@ sub insertQueryId {
         my $vals = join(", ", @vals);
         my $sql = "INSERT INTO " . QUERY_TABLE . " ($colNames) VALUES ($vals)";
 
-        my $sth = $self->{dbh}->prepare($sql);
-        if (not $sth) {
-            die "Error preparing SQL query for inserting queries ($sql)";
+        my $sth = eval { $self->{dbh}->prepare($sql) };
+        if ($@ || not $sth) {
+            EFI::Exception->throw(
+                code    => EX_PROTOCOL,
+                message => "Error preparing SQL query for inserting queries ($sql): " . ($@ || $self->{dbh}->errstr || ""),
+            );
         }
         $self->{insert_query_sth} = $sth;
     }

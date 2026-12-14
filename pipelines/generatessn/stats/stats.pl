@@ -1,60 +1,91 @@
 #!/usr/bin/env perl
 
-use Getopt::Long;
 use strict;
+use warnings;
 
-my ($runDir, $out);
-my $result = GetOptions(
-    "run-dir=s"     => \$runDir,
-    "out=s"         => \$out,
-);
+use FindBin;
+use Getopt::Long;
 
+use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_USAGE EX_NOINPUT EX_CANTCREAT);
 
-open(OUT, ">$out") or die "cannot write to $out\n";
-print OUT "File\tNodes\tEdges\tSize (bytes)\n";
+run_cli(sub {
+    my ($runDir, $out);
+    my $result = GetOptions(
+        "run-dir=s" => \$runDir,
+        "out=s"     => \$out,
+    );
 
-my ($fullFile) = glob("$runDir/*full_ssn*");
-print OUT saveFile($fullFile, 1);
+    if (!$result || !$runDir || !$out) {
+        EFI::Exception->throw(
+            code    => EX_USAGE,
+            message => "Usage: stats.pl --run-dir <DIR> --out <FILE>",
+        );
+    }
+    if (!-d $runDir) {
+        EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Run directory '$runDir' does not exist",
+        );
+    }
 
-foreach my $filePath (sort {$b cmp $a} glob("$runDir/*")){
-    if ($filePath =~ /\.xgmml$/) {
-        if (-s $filePath) {
-            if ($filePath !~ /full_ssn\.xgmml/) {
-                print OUT saveFile($filePath, 0);
+    open(my $outFh, ">", $out) or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Cannot write to stats file '$out': $!",
+    );
+    print $outFh "File\tNodes\tEdges\tSize (bytes)\n";
+
+    my ($fullFile) = glob("$runDir/*full_ssn*");
+    print $outFh saveFile($fullFile, 1) if $fullFile && -f $fullFile;
+
+    foreach my $filePath (sort { $b cmp $a } glob("$runDir/*")) {
+        if ($filePath =~ /\.xgmml$/) {
+            if (-s $filePath) {
+                if ($filePath !~ /full_ssn\.xgmml/) {
+                    print $outFh saveFile($filePath, 0);
+                }
+            } else {
+                (my $filename = $filePath) =~ s%^.*/([^/]+)$%$1%;
+                print $outFh "$filename\t0\t0\t0\n";
             }
-        } else {
-            (my $filename = $filePath) =~ s%^.*/([^/]+)$%$1%;
-            print OUT "$filename\t0\t0\t0\n";
         }
     }
-}
 
-close DIR;
+    close $outFh;
 
-system("touch $out.completed");
-
+    open(my $doneFh, ">", "$out.completed") or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Cannot create completion marker '$out.completed': $!",
+    );
+    close $doneFh;
+});
 
 
 sub saveFile {
     my ($filePath, $isFull) = @_;
 
-#    my $filePath = "$tmpdir/$runDir/$filename";
-#    $filePath = $filename if $filename =~ /full/;
-
     my $size = -s $filePath;
-    my $nodes = `grep "^  <node" $filePath | wc -l`;
-    my $edges = `grep "^  <edge" $filePath | wc -l`;
-    chomp $nodes;
-    chomp $edges;
+    my $nodes = 0;
+    my $edges = 0;
+    my $firstLine;
 
-    if ($edges == 0) {
-        open FILE, $filePath;
-        my $line = <FILE>;
-        chomp $line;
-        $line =~ s/^.*\((\d+)\).*$/$1/;
-        $edges = ($line and $line !~ m/\D/) ? $line : 0;
-        close FILE;
+    open(my $fh, "<", $filePath) or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read SSN file '$filePath': $!",
+    );
+    while (my $line = <$fh>) {
+        $firstLine = $line if not defined $firstLine;
+        $nodes++ if $line =~ /^  <node/;
+        $edges++ if $line =~ /^  <edge/;
+    }
+    close $fh;
+
+    if ($edges == 0 && defined $firstLine) {
+        chomp $firstLine;
+        $firstLine =~ s/^.*\((\d+)\).*$/$1/;
+        $edges = ($firstLine and $firstLine !~ m/\D/) ? $firstLine : 0;
     }
 
     if ($nodes == 0) {
@@ -63,7 +94,7 @@ sub saveFile {
 
     (my $filename = $filePath) =~ s%^.*/([^/]+)$%$1%;
 
-    return "$filename\t$nodes\t$edges\t$size\n"
+    return "$filename\t$nodes\t$edges\t$size\n";
 }
 
 

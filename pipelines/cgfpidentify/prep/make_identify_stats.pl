@@ -7,31 +7,31 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::Util::FileStats qw(save_stats);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my $numSequences = countFile($opts->{condensed_fasta}, qr/^>/);
 
+    my $numMarkers = countFile($opts->{markers}, qr/^>/);
 
+    my $numCdhitClusters = countFile($opts->{cdhit_file}, qr/^>/);
 
+    my $stats = {
+        num_cdhit_clusters => $numCdhitClusters,
+        num_markers => $numMarkers,
+        num_unique_seq => $numSequences,
+    };
 
-my $numSequences = countFile($opts->{condensed_fasta}, qr/^>/);
-
-my $numMarkers = countFile($opts->{markers}, qr/^>/);
-
-my $numCdhitClusters = countFile($opts->{cdhit_file}, qr/^>/);
-
-my $stats = {
-    num_cdhit_clusters => $numCdhitClusters,
-    num_markers => $numMarkers,
-    num_unique_seq => $numSequences,
-};
-
-save_stats($opts->{stats}, $stats);
+    save_stats($opts->{stats}, $stats);
+});
 
 
 
@@ -66,7 +66,10 @@ sub countFile {
     my $file = shift;
     my $pattern = shift;
 
-    open my $fh, "<", $file or die "Unable to read file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read file '$file': $!",
+    );
 
     my $count = 0;
     while (my $line = <$fh>) {
@@ -89,8 +92,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 1, "path to an output file in JSON format to save statistics to", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

@@ -1,9 +1,20 @@
-
 import argparse
 import json
 import os
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 import pandas as pd
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFINoInputError,
+    EFIProtocolError,
+    run_cli,
+)
 from pyEFI.processing import compute_outlying_groups, delete_outlying_groups
 
 
@@ -49,23 +60,40 @@ def parse_args(parser):
     """Parses command-line arguments and validates input files."""
     args = parser.parse_args()
     if not os.path.exists(args.boxplot_stats):
-        print(f"Error: Input file '{args.boxplot_stats}' does not exist.")
-        exit(1)
+        raise EFINoInputError(f"Input file '{args.boxplot_stats}' does not exist")
     return args
 
 def write_json_file(data: dict, filename: str):
     """Writes dictionary data to a JSON file."""
     print(f"Writing data to {filename}")
-    with open(filename, 'w') as f:
-        json.dump(data, f, indent=2)
+    try:
+        with open(filename, 'w') as f:
+            json.dump(data, f, indent=2)
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to write JSON file '{filename}': {e}") from e
 
 
+@run_cli
 def main_plotly():
     parser = create_parser()
     args = parse_args(parser)
 
     print("Loading data from Parquet file...")
-    df = pd.read_parquet(args.boxplot_stats)
+    try:
+        df = pd.read_parquet(args.boxplot_stats)
+    except (ValueError, KeyError) as e:
+        raise EFIDataError(f"Unable to parse boxplot stats Parquet '{args.boxplot_stats}': {e}") from e
+
+    required_cols = {
+        "alignment_score", "edge_count",
+        "al_q1", "al_med", "al_q3", "al_whislo", "al_whishi",
+        "pident_q1", "pident_med", "pident_q3", "pident_whislo", "pident_whishi",
+    }
+    missing_cols = sorted(required_cols - set(df.columns))
+    if missing_cols:
+        raise EFIProtocolError(
+            f"Boxplot stats Parquet '{args.boxplot_stats}' missing required column(s): {', '.join(missing_cols)}"
+        )
 
     print("Computing groups to discard...")
     groups_to_delete = compute_outlying_groups(df[["alignment_score", "edge_count"]], args.min_edges, args.min_groups)

@@ -1,3 +1,13 @@
+import os
+import re
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from pyEFI.exit_codes import EFIDataError, EFIIOError, EFINoInputError
+
 
 class CdHitParser:
     """
@@ -48,28 +58,34 @@ class CdHitParser:
             dict mapping CD-HIT clusters to members of the cluster
         """
     
+        if not os.path.isfile(cdhit_file):
+            raise EFINoInputError(f"CD-HIT cluster file '{cdhit_file}' does not exist")
+
         # Read CD-HIT clusters from file
         clusters = {}
         cluster_id = ""
-        with open(cdhit_file, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith('>'):
-                    # Extract cluster ID
-                    cluster_id = line[1:]
-                    clusters[cluster_id] = []
-                else:
-                    m = re.search(r'^.+>(.+)\.\.\.$', line)
-                    if m:
-                        sequence_id = m.group(1)
-                        #pct = m.group(2)
-                        #md = re.search(r'at ([\d\.]+)\%', pct)
-                        #if md:
-                        #    pct = md.group(1)
-                        #else:
-                        #    pct = ""
-                        clusters[cluster_id].append(sequence_id)
-    
+        try:
+            with open(cdhit_file, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if line.startswith('>'):
+                        # Extract cluster ID
+                        cluster_id = line[1:]
+                        clusters[cluster_id] = []
+                    else:
+                        if not cluster_id:
+                            raise EFIDataError(
+                                f"Malformed CD-HIT file '{cdhit_file}': sequence entry before cluster header"
+                            )
+                        m = re.search(r'^.+>(.+)\.\.\.', line)
+                        if m:
+                            sequence_id = m.group(1)
+                            clusters[cluster_id].append(sequence_id)
+        except OSError as e:
+            raise EFIIOError(f"Unable to read CD-HIT file '{cdhit_file}': {e}") from e
+
         return clusters
 
     def get_first_members(self) -> list:
@@ -85,7 +101,11 @@ class CdHitParser:
         -------
             list of sequence identifiers
         """
-        ids = {members[0] for cluster_id, members in self.cdhit_clusters.items()}
+        ids = set()
+        for cluster_id, members in self.cdhit_clusters.items():
+            if not members:
+                raise EFIDataError(f"CD-HIT cluster '{cluster_id}' has no member sequences")
+            ids.add(members[0])
         return ids
 
     def get_cluster_ids(self) -> list:

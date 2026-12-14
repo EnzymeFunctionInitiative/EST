@@ -8,6 +8,8 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../..";
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::Sequence::Type qw(get_sequence_type);
 
@@ -40,8 +42,11 @@ sub validate_and_process_options {
     }
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        EFI::Exception->throw(
+            code         => ($optParser->wantHelp() ? EX_OK : EX_USAGE),
+            message      => $optParser->printHelp(),
+            user_message => $optParser->printHelp(),
+        );
     }
 
     my $opts = $optParser->getOptions();
@@ -74,7 +79,10 @@ sub validate_and_process_options {
 sub load_edges {
     my $inputBlast = shift;
 
-    open my $bfh, "<", $inputBlast or die "Could not open BLAST file '$inputBlast': $!";
+    open my $bfh, "<", $inputBlast or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Could not open BLAST file '$inputBlast': $!",
+    );
 
     return sub {
         my $line = <$bfh>;
@@ -114,7 +122,10 @@ sub load_connectivity {
 
     return $connectivity if not $ncMapFile or not -f $ncMapFile;
 
-    open my $fh, "<", $ncMapFile;
+    open my $fh, "<", $ncMapFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Could not open neighborhood connectivity map file '$ncMapFile': $!",
+    );
     while (my $line = <$fh>) {
         chomp($line);
         my ($id, $nc, $color) = split(m/\t/, $line);
@@ -145,11 +156,20 @@ sub validate_input_blast {
     my $inputBlast = shift;
     my $maxEdges = shift;
 
-    # Grab first line of file
-    open my $fh, "<", $inputBlast or die "Unable to read input BLAST file '$inputBlast': $!";
+    # Grab first line and count edges in Perl (avoiding unchecked wc -l backticks)
+    open my $fh, "<", $inputBlast or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read input BLAST file '$inputBlast': $!",
+    );
     my $line = "";
-    # Skip empty lines
-    while (not ($line = <$fh>) and not eof($fh)) {};
+    my $numEdges = 0;
+    while (my $cur = <$fh>) {
+        $numEdges++;
+        if (not $line and $cur =~ /\S/) {
+            $line = $cur;
+        }
+        last if not $maxEdges and $line;
+    }
     close $fh;
 
     # File was empty
@@ -161,12 +181,7 @@ sub validate_input_blast {
     # No limit
     return (1, $seqType, 0) if not $maxEdges;
 
-    my $blastlength = `wc -l $inputBlast`;
-    my @blastlength = split(/\s+/, $blastlength);
-    my $numEdges = $blastlength[0];
-    chomp($numEdges);
-
-    if (int($numEdges) > $maxEdges) {
+    if ($numEdges > $maxEdges) {
         # Too many edges
         return (0, $seqType, $numEdges);
     } else {

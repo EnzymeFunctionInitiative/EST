@@ -8,6 +8,8 @@ use Time::HiRes qw(gettimeofday tv_interval);
 
 use lib "$FindBin::Bin/../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::GNT::GND::Reader qw(:attr);
 use EFI::Options;
 use EFI::SSN::AttributeWriter;
@@ -18,51 +20,49 @@ use EFI::Util::Colors;
 use EFI::Util::FileStats qw(save_stats);
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+    my $colors = new EFI::Util::Colors(color_file => $opts->{cluster_color_map});
+    my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
+    my $clusterSizes = {seq => $seqSizes, node => $nodeSizes};
+    my ($clusterMapBySize, $clusterMapByNode) = parse_cluster_map_file($opts->{cluster_map});
+    # Get the metanode data (mapping of repnode/UniRef to UniProt)
+    my ($idType, $metanodeMap) = parse_metanode_map_file($opts->{metanode_map});
+
+    my $timeGntStart = [gettimeofday];
+
+    # Get the GNT data
+    my $gntData = getGntData($opts->{gnd}, $idType, $metanodeMap);
+
+    my $timeGntEnd = [gettimeofday];
+    print "GND processing time: ", tv_interval($timeGntStart, $timeGntEnd), "\n";
 
 
+    my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{ssn}, output_file => $opts->{color_gnt_ssn});
 
 
-my $colors = new EFI::Util::Colors(color_file => $opts->{cluster_color_map});
-my ($seqSizes, $nodeSizes) = parse_cluster_num_map($opts->{cluster_num_map});
-my $clusterSizes = {seq => $seqSizes, node => $nodeSizes};
-my ($clusterMapBySize, $clusterMapByNode) = parse_cluster_map_file($opts->{cluster_map});
-# Get the metanode data (mapping of repnode/UniRef to UniProt)
-my ($idType, $metanodeMap) = parse_metanode_map_file($opts->{metanode_map});
-
-my $timeGntStart = [gettimeofday];
-
-# Get the GNT data
-my $gntData = getGntData($opts->{gnd}, $idType, $metanodeMap);
-
-my $timeGntEnd = [gettimeofday];
-print "GND processing time: ", tv_interval($timeGntStart, $timeGntEnd), "\n";
+    my $colorHandler = new EFI::SSN::AttributeWriter::Handler::Color(cluster_map => {seq => $clusterMapBySize, node => $clusterMapByNode}, cluster_sizes => $clusterSizes, colors => $colors);
+    my $gntHandler = new EFI::SSN::AttributeWriter::Handler::GNT(gnt_data => $gntData);
+    $xwriter->addAttributeHandler($colorHandler);
+    $xwriter->addAttributeHandler($gntHandler);
 
 
-my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{ssn}, output_file => $opts->{color_gnt_ssn});
+    $xwriter->write();
 
+    my $timeSsnWriteFinished = [gettimeofday];
+    print "SSN write time: ", tv_interval($timeGntEnd, $timeSsnWriteFinished), "\n";
 
-my $colorHandler = new EFI::SSN::AttributeWriter::Handler::Color(cluster_map => {seq => $clusterMapBySize, node => $clusterMapByNode}, cluster_sizes => $clusterSizes, colors => $colors);
-my $gntHandler = new EFI::SSN::AttributeWriter::Handler::GNT(gnt_data => $gntData);
-$xwriter->addAttributeHandler($colorHandler);
-$xwriter->addAttributeHandler($gntHandler);
+    my $stats = $xwriter->getStats();
+    my ($filename) = keys %$stats;
 
-
-$xwriter->write();
-
-my $timeSsnWriteFinished = [gettimeofday];
-print "SSN write time: ", tv_interval($timeGntEnd, $timeSsnWriteFinished), "\n";
-
-my $stats = $xwriter->getStats();
-my ($filename) = keys %$stats;
-
-if ($filename) {
-    my %stats = ( file_stats => { color_ssn => $stats->{$filename} } );
-    save_stats($opts->{stats}, \%stats) if $opts->{stats};
-}
+    if ($filename) {
+        my %stats = ( file_stats => { color_ssn => $stats->{$filename} } );
+        save_stats($opts->{stats}, \%stats) if $opts->{stats};
+    }
+});
 
 
 
@@ -149,8 +149,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("stats=s", 0, "path to file to output SSN statistics to");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -164,8 +168,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --gnd path '$opts->{gnd}'" if not -f $opts->{gnd};
 
     if (@errors) {
-        print $optParser->printHelp(\@errors);
-        exit(1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;

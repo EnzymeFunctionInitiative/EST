@@ -1,10 +1,15 @@
-
 import argparse
 import os
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 import matplotlib.pyplot as plt
 
 from pyEFI.cli import parse_proxies
+from pyEFI.exit_codes import EFINoInputError, EFIUsageError, run_cli
 from pyEFI.plot import label_and_render_plot
 from pyEFI.processing import count_lengths
 
@@ -37,51 +42,56 @@ def create_parser():
 
     return parser
 
+
 def parse_args(parser):
     args = parser.parse_args()
     args.proxies = parse_proxies(args.proxies)
 
-    # Validate input filepaths
-    fail = False
+    # Validate input filepaths and options
     if not os.path.exists(args.lengths):
-        print(f"Lengths file {args.lengths} does not exist")
-        fail = True
-    if fail:
-        exit(1)
-    else:
-        return args
+        raise EFINoInputError(f"Lengths file '{args.lengths}' does not exist")
+    if not (0.0 <= args.frac <= 1.0):
+        raise EFIUsageError("--frac must be between 0.0 and 1.0")
+    return args
 
 
 def main(lengths_file, frac, output_filename, plot_title, output_filetype, proxies):
     print(f"Reading lengths from '{lengths_file}'")
     df = count_lengths(lengths_file, frac)
 
-    if (len(df) == 0):
-        print("No data remaining after processing. No image files will be created.")
-        return
-
     print("Plotting histogram")
     fig, axs = plt.subplots(nrows=1, ncols=1, figsize=(18, 9))
-    axs.bar(
-        x=df["length"],
-        height=df["count"],
-        edgecolor="blue",
-        facecolor="red",
-        linewidth=0.5,
-        width=0.8,
-    )
-    label_and_render_plot(
-        fig,
-        axs,
-        df["length"],
-        plot_title,
-        "Sequence Length",
-        "Number of Sequences",
-        output_filename,
-        output_filetype,
-        dpis=proxies,
-    )
-    plt.close(fig)
+    try:
+        if len(df) == 0:
+            print(
+                "Warning: No data remaining after processing; rendering 'No Data Available' placeholder plot.",
+                file=sys.stderr,
+            )
+            pos = []
+        else:
+            axs.bar(
+                x=df["length"],
+                height=df["count"],
+                edgecolor="blue",
+                facecolor="red",
+                linewidth=0.5,
+                width=0.8,
+            )
+            pos = df["length"]
+        label_and_render_plot(
+            fig,
+            axs,
+            pos,
+            plot_title,
+            "Sequence Length",
+            "Number of Sequences",
+            output_filename,
+            output_filetype,
+            dpis=proxies,
+        )
+    finally:
+        plt.close(fig)
+
 
 def get_plot_title(job_id, title, title_extra):
     if title:
@@ -92,7 +102,9 @@ def get_plot_title(job_id, title, title_extra):
         plot_title = f"Number of Sequences at Each Length{job_id_arg}{extra_arg}"
         return plot_title
 
-if __name__ == "__main__":
+
+@run_cli
+def cli_main():
     args = parse_args(create_parser())
     plot_title = get_plot_title(args.job_id, args.title, args.title_extra)
     main(
@@ -103,3 +115,8 @@ if __name__ == "__main__":
         args.output_type,
         args.proxies,
     )
+
+
+if __name__ == "__main__":
+    cli_main()
+

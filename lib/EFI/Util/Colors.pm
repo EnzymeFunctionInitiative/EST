@@ -7,6 +7,9 @@ use warnings;
 use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT);
+
 use constant DEFAULT_SSN_COLOR => "#6495ED";
 use constant DEFAULT_COLOR => "#BBBBBB";
 
@@ -47,7 +50,10 @@ sub parseColorFile {
     my $self = shift;
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to parse color file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to parse color file '$file': $!",
+    );
 
     while (my $line = <$fh>) {
         chomp $line;

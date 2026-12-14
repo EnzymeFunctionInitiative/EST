@@ -2,30 +2,51 @@
 use strict;
 use warnings;
 
+use FindBin;
 use Getopt::Long;
+
+use lib "$FindBin::Bin/../../../lib";
+
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_USAGE EX_NOINPUT EX_CANTCREAT);
 
 
 my ($countFile, $idMappingFile, $outputDir);
-my $result = GetOptions(
-    "aa-count-file=s"   => \$countFile,
-    "id-mapping=s"      => \$idMappingFile,
-    "output-dir=s"      => \$outputDir,
-);
+
+run_cli(sub {
+    my $result = GetOptions(
+        "aa-count-file=s"   => \$countFile,
+        "id-mapping=s"      => \$idMappingFile,
+        "output-dir=s"      => \$outputDir,
+    );
+
+    if (!$result) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Invalid command-line options");
+    }
+    if (not $countFile) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --aa-count-file argument");
+    }
+    if (not -f $countFile) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "Input --aa-count-file '$countFile' does not exist");
+    }
+    if (not $idMappingFile) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --id-mapping argument");
+    }
+    if (not -f $idMappingFile) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "Input --id-mapping '$idMappingFile' does not exist");
+    }
+    if (not $outputDir) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --output-dir argument");
+    }
+    if (not -d $outputDir) {
+        EFI::Exception->throw(code => EX_CANTCREAT, message => "Output directory '$outputDir' does not exist");
+    }
 
 
-die "Need input aa-count-file file " if not $countFile or not -f $countFile;
-die "Need input id-mapping file" if not $idMappingFile or not -f $idMappingFile;
-die "Need output-dir" if not $outputDir or not -d $outputDir;
+    my $groupCounts = parseCountGroup($countFile);
 
-
-
-my $groupCounts = parseCountGroup($countFile);
-
-getIdListFiles($idMappingFile, $groupCounts);
-
-
-
-
+    getIdListFiles($idMappingFile, $groupCounts);
+});
 
 
 #
@@ -39,11 +60,17 @@ sub getIdListFiles {
 
     my %rev;
     foreach my $count (keys %$counts) {
-        open my $fh, ">", "$outputDir/count_$count.txt" or die "unable to write to output $outputDir/count_$count.txt: $!";
+        open my $fh, ">", "$outputDir/count_$count.txt" or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to write to output '$outputDir/count_$count.txt': $!",
+        );
         map { $rev{$_} = $fh } @{$counts->{$count}};
     }
 
-    open my $fh, "<", $file or die "Unable to read id mapping file $file: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read id mapping file '$file': $!",
+    );
 
     while (<$fh>) {
         chomp;
@@ -58,9 +85,6 @@ sub getIdListFiles {
 }
 
 
-
-
-
 #
 # Parse the consensus residue position file and return a hash ref that maps residue count to
 # list of clusters.
@@ -68,7 +92,10 @@ sub getIdListFiles {
 sub parseCountGroup {
     my $file = shift;
 
-    open my $fh, "<", $file or die "Unable to read input count file $file: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read input count file '$file': $!",
+    );
 
     my %counts;
 

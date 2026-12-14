@@ -6,6 +6,7 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import EFICantCreatError, EFINoInputError, run_cli
 
 NXF_SCRIPT = "pipelines/cgfpquantify/cgfpquantify.nf"
 DEFAULT_MAX_MSA_SEQ = 750
@@ -26,22 +27,14 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     """
     Validate arguments and test file paths and rewrite them to be absolute
     """
-    fail = False
-
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if not os.path.exists(args.identify_dir):
-        print(f"Input CGFP-Identify results dir '{args.identify_dir}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Input CGFP-Identify results dir '{args.identify_dir}' does not exist")
 
     if len(glob.glob(f"{args.metagenome_db_dir}/*")) == 0:
-        print(f"Metagenome database '{args.metagenome_db_dir}' not found")
-        fail = True
+        raise EFINoInputError(f"Metagenome database '{args.metagenome_db_dir}' not found")
 
     args.metagenome_db_dir = os.path.abspath(args.metagenome_db_dir)
     args.identify_dir = os.path.abspath(args.identify_dir)
@@ -56,11 +49,7 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
 
-    if fail:
-        print("Failed to render params template")
-        exit(1)
-    else:
-        return args
+    return args
     
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Render params.yml for CGFP Quantify nextflow pipeline")
@@ -92,13 +81,22 @@ def render_params(efi_config, efi_db, output_dir, metagenome_db_dir,
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

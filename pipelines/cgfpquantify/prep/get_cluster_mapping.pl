@@ -6,40 +6,46 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT);
 use EFI::Options;
 use EFI::SSN::Util::ID qw(parse_cluster_map_file parse_metanode_map_file parse_singletons_file resolve_mapping);
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
-my ($clusterToIdMap, $clusterToSeqMap) = parse_cluster_map_file($opts->{cluster_map});
+    my ($clusterToIdMap, $clusterToSeqMap) = parse_cluster_map_file($opts->{cluster_map});
 
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
-my $fullClusterToId = resolve_mapping($clusterToIdMap, $idType, $sourceIdMap);
+    my $fullClusterToId = resolve_mapping($clusterToIdMap, $idType, $sourceIdMap);
 
-my $singletons = parse_singletons_file($opts->{singletons});
+    my $singletons = parse_singletons_file($opts->{singletons});
 
-my $c = 0;
-my %singletonNumbers = map { $c++; $_ => "S$c" } @$singletons;
+    my $c = 0;
+    my %singletonNumbers = map { $c++; $_ => "S$c" } @$singletons;
 
 
+    open my $fh, ">", $opts->{shortbred_map} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write ShortBRED cluster mapping to '$opts->{shortbred_map}': $!",
+    );
 
-open my $fh, ">", $opts->{shortbred_map} or die "Unable to write ShortBRED cluster mapping to '$opts->{shortbred_map}': $!";
-
-foreach my $clusterId (keys %$fullClusterToId) {
-    foreach my $id (@{ $fullClusterToId->{$clusterId} }) {
-        $fh->print(join("\t", $clusterId, $id), "\n");
+    foreach my $clusterId (keys %$fullClusterToId) {
+        foreach my $id (@{ $fullClusterToId->{$clusterId} }) {
+            $fh->print(join("\t", $clusterId, $id), "\n");
+        }
     }
-}
 
-foreach my $singleton (@$singletons) {
-    $fh->print(join("\t", $singletonNumbers{$singleton}, $singleton), "\n");
-}
+    foreach my $singleton (@$singletons) {
+        $fh->print(join("\t", $singletonNumbers{$singleton}, $singleton), "\n");
+    }
 
-close $fh;
+    close $fh;
+});
 
 
 
@@ -64,8 +70,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("shortbred-map=s", 1, "path to output file", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();

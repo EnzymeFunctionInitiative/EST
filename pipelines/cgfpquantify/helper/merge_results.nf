@@ -17,9 +17,13 @@ process merge_results {
     if (merge_type == "normalized") {
         merge_type_arg = "-n"
     } else if (merge_type == "ags_normalized") {
-        if (ags_normalization_file && file(ags_normalization_file).exists()) {
-            merge_type_arg = "-g ${ags_normalization_file}"
+        if (!ags_normalization_file || !file(ags_normalization_file).exists()) {
+            return """
+            echo "[EFI_ERROR code=66 name=EX_NOINPUT] Required AvgGenomeSize.txt normalization file is missing for ags_normalized merge." >&2
+            exit 66
+            """
         }
+        merge_type_arg = "-g ${ags_normalization_file}"
     }
 
     """

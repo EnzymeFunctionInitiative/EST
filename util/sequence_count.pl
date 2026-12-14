@@ -1,61 +1,73 @@
 #!/usr/bin/env perl
 use strict;
+use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
-use Biocluster::Database;
 use Getopt::Long;
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_USAGE EX_NOINPUT EX_UNAVAILABLE);
 
-my ($configFile, $family, $familyType, $apiMode, $useUniref);
+my ($Table, $dbh, $useUniref);
 
-GetOptions(
-    "config=s"          => \$configFile,
-    "family-type=s"     => \$familyType,
-    "family=s"          => \$family,
-    "api"               => \$apiMode,
-    "uniref"            => \$useUniref,
-);
+run_cli(sub {
+    eval { require Biocluster::Database; 1; } or EFI::Exception->throw(
+        code    => EX_UNAVAILABLE,
+        message => "Required module Biocluster::Database is not installed",
+    );
 
-die "Invalid arguments given.\n" . help() unless (defined $configFile and -f $configFile);
-die "Invalid arguments given.\n" . help() unless (defined $familyType and $familyType);
-#die "--family=FAMILY option must be provided" unless (defined $family and $family);
+    my ($configFile, $family, $familyType, $apiMode);
 
-
-
-
-my $Table = "";
-if ($familyType =~ m/pfam/i) {
-    $Table = "PFAM";
-} elsif ($familyType =~ m/i[a-z]pro/i) {
-    $Table = "INTERPRO";
-} else {
-    die "Invalid family given\n";
-}
-
-
-
-my $db = new Biocluster::Database(config_file_path => $configFile);
-my $dbh = $db->getHandle();
-
-if (defined $family and length $family) {
-    my @parts = split(m/,+/, $family);
-    foreach my $family (@parts) {
-        retrieveForFamily($family);
+    my $ok = GetOptions(
+        "config=s"      => \$configFile,
+        "family-type=s" => \$familyType,
+        "family=s"      => \$family,
+        "api"           => \$apiMode,
+        "uniref"        => \$useUniref,
+    );
+    if (!$ok) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Invalid arguments given.\n" . help());
     }
-} else {
-    my $sql = "select distinct id from $Table";
-    my $sth = $dbh->prepare($sql);
-    $sth->execute;
-
-    while (my $row = $sth->fetchrow_arrayref) {
-        my $family = $row->[0];
-        retrieveForFamily($family);
+    if (not defined $configFile) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing --config argument.\n" . help());
     }
-}
+    if (not -f $configFile) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "Config file '$configFile' does not exist.");
+    }
+    if (not defined $familyType or not $familyType) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing --family-type argument.\n" . help());
+    }
 
+    $Table = "";
+    if ($familyType =~ m/pfam/i) {
+        $Table = "PFAM";
+    } elsif ($familyType =~ m/i[a-z]pro/i) {
+        $Table = "INTERPRO";
+    } else {
+        EFI::Exception->throw(code => EX_USAGE, message => "Invalid family type '$familyType' (expected pfam or interpro)");
+    }
 
+    my $db = Biocluster::Database->new(config_file_path => $configFile);
+    $dbh = $db->getHandle();
 
-$dbh->disconnect();
+    if (defined $family and length $family) {
+        my @parts = split(m/,+/, $family);
+        foreach my $fam (@parts) {
+            retrieveForFamily($fam);
+        }
+    } else {
+        my $sql = "select distinct id from $Table";
+        my $sth = $dbh->prepare($sql);
+        $sth->execute;
+
+        while (my $row = $sth->fetchrow_arrayref) {
+            my $fam = $row->[0];
+            retrieveForFamily($fam);
+        }
+    }
+
+    $dbh->disconnect();
+});
 
 
 

@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../";
 
 use EFI::Annotations;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::GNT::Annotations;
 use EFI::GNT::Neighborhood;
 
@@ -22,9 +24,9 @@ sub new {
     my $self = {};
     bless $self, $class;
 
-    die "Require dbh (DBI database handle) argument" if not $args{dbh};
-    die "Require seq_cluster_id_map argument" if not $args{seq_cluster_id_map};
-    die "Require gnt_anno EFI::GNT::Annotations argument" if not $args{gnt_anno};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require dbh (DBI database handle) argument") if not $args{dbh};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require seq_cluster_id_map argument") if not $args{seq_cluster_id_map};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require gnt_anno EFI::GNT::Annotations argument") if not $args{gnt_anno};
 
     $self->{dbh} = $args{dbh};
     $self->{network} = $args{seq_cluster_id_map};
@@ -90,6 +92,24 @@ sub retrieveClusterData {
 sub getIdsWithNoData {
     my $self = shift;
     return $self->{no_matches};
+}
+
+
+# public
+sub hasClusterData {
+    my $self = shift;
+    return (scalar keys %{ $self->{cluster_data} } > 0) ? 1 : 0;
+}
+
+
+# public
+sub getMatchedCount {
+    my $self = shift;
+    my $count = 0;
+    for my $clusterId (keys %{ $self->{cluster_data} }) {
+        $count += scalar @{ $self->{cluster_data}->{$clusterId} };
+    }
+    return $count;
 }
 
 

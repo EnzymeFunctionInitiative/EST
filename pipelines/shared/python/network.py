@@ -1,4 +1,20 @@
+import os
+import sys
+
 import igraph
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIDataError,
+    EFIIOError,
+    EFIInputDataError,
+    EFINoInputError,
+    ExitCode,
+)
 
 
 class SsnNetworkGraph:
@@ -37,7 +53,14 @@ class SsnNetworkGraph:
             edgelist_file
                 path to a file containing the edgelist
         """
-        self.G = igraph.Graph.Read_Edgelist(edgelist_file, directed=False)
+        if not os.path.isfile(edgelist_file):
+            raise EFINoInputError(f"Edgelist file '{edgelist_file}' does not exist")
+        try:
+            self.G = igraph.Graph.Read_Edgelist(edgelist_file, directed=False)
+        except OSError as e:
+            raise EFIIOError(f"Unable to read edgelist file '{edgelist_file}': {e}") from e
+        except Exception as e:
+            raise EFIDataError(f"Malformed edgelist file '{edgelist_file}': {e}") from e
 
         # Add any singletons that are numbered after the last cluster in the edgelist
         current_vertex_count = self.G.vcount()
@@ -91,7 +114,13 @@ class SsnNetworkGraph:
             size_by_node = len(comp_list)
             # Save the expanded size (e.g. accounting for UniRef/repnodes) of the cluster
             if size_by_seq <= 1:
-                singletons[comp_list[0]] = self.idx_label_map[comp_list[0]]
+                node_idx = comp_list[0]
+                if node_idx not in self.idx_label_map:
+                    raise EFIInputDataError(
+                        f"Node index {node_idx} in SSN edgelist is missing from node label map",
+                        code=ExitCode.EX_EFI_INVALID_SSN,
+                    )
+                singletons[node_idx] = self.idx_label_map[node_idx]
             else:
                 cluster_size_by_seq[cluster_idx] = size_by_seq
                 cluster_size_by_node[cluster_idx] = size_by_node
@@ -141,16 +170,19 @@ class SsnNetworkGraph:
             info_file
                 path to a file to output cluster info to
         """
-        with open(info_file, "w") as fh:
-            fh.write("cluster_num_by_seq\tcluster_size_by_seq\tcluster_num_by_node\tcluster_size_by_node\n")
-            # The dict idx here represents the old (self.components) cluster number; sorting
-            # in the file will be done by sequence number
-            for idx in self.cluster_num_map_by_seq:
-                cluster_num_seq = self.cluster_num_map_by_seq[idx]
-                cluster_num_node = self.cluster_num_map_by_node[idx]
-                cluster_size_seq = self.cluster_size_by_seq[idx]
-                cluster_size_node = self.cluster_size_by_node[idx]
-                fh.write(f"{cluster_num_seq}\t{cluster_size_seq}\t{cluster_num_node}\t{cluster_size_node}\n")
+        try:
+            with open(info_file, "w") as fh:
+                fh.write("cluster_num_by_seq\tcluster_size_by_seq\tcluster_num_by_node\tcluster_size_by_node\n")
+                # The dict idx here represents the old (self.components) cluster number; sorting
+                # in the file will be done by sequence number
+                for idx in self.cluster_num_map_by_seq:
+                    cluster_num_seq = self.cluster_num_map_by_seq[idx]
+                    cluster_num_node = self.cluster_num_map_by_node[idx]
+                    cluster_size_seq = self.cluster_size_by_seq[idx]
+                    cluster_size_node = self.cluster_size_by_node[idx]
+                    fh.write(f"{cluster_num_seq}\t{cluster_size_seq}\t{cluster_num_node}\t{cluster_size_node}\n")
+        except OSError as e:
+            raise EFICantCreatError(f"Unable to write cluster info file '{info_file}': {e}") from e
 
     def save_singletons(self, singletons_file: str):
         """
@@ -161,12 +193,15 @@ class SsnNetworkGraph:
             singletons_file
                 path to a file to output singleton list to
         """
-        with open(singletons_file, "w") as fh:
-            fh.write("node_label\n")
-            ids = list(self.singletons.values())
-            ids.sort()
-            for id in ids:
-                fh.write(f"{id}\n")
+        try:
+            with open(singletons_file, "w") as fh:
+                fh.write("node_label\n")
+                ids = list(self.singletons.values())
+                ids.sort()
+                for id in ids:
+                    fh.write(f"{id}\n")
+        except OSError as e:
+            raise EFICantCreatError(f"Unable to write singletons file '{singletons_file}': {e}") from e
 
     def save_clusters(self, cluster_file: str):
         """
@@ -178,15 +213,18 @@ class SsnNetworkGraph:
             cluster_file
                 path to a file to output cluster connectivity to
         """
-        with open(cluster_file, "w") as fh:
-            fh.write("node_label\tcluster_num_by_seq\tcluster_num_by_node\n")
-            # Write the file in order of sequence cluster number
-            for idx in self.cluster_num_map_by_seq:
-                comp_list = self.components[idx]
-                for node_idx in comp_list:
-                    if node_idx not in self.singletons:
-                        label_id = self.idx_label_map.get(node_idx, "")
-                        cnum_node = self.cluster_num_by_node[node_idx]
-                        cnum_seq = self.cluster_num_by_seq[node_idx]
-                        fh.write(f"{label_id}\t{cnum_seq}\t{cnum_node}\n")
+        try:
+            with open(cluster_file, "w") as fh:
+                fh.write("node_label\tcluster_num_by_seq\tcluster_num_by_node\n")
+                # Write the file in order of sequence cluster number
+                for idx in self.cluster_num_map_by_seq:
+                    comp_list = self.components[idx]
+                    for node_idx in comp_list:
+                        if node_idx not in self.singletons:
+                            label_id = self.idx_label_map.get(node_idx, "")
+                            cnum_node = self.cluster_num_by_node[node_idx]
+                            cnum_seq = self.cluster_num_by_seq[node_idx]
+                            fh.write(f"{label_id}\t{cnum_seq}\t{cnum_node}\n")
+        except OSError as e:
+            raise EFICantCreatError(f"Unable to write cluster file '{cluster_file}': {e}") from e
 

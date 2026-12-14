@@ -11,71 +11,71 @@ use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Database;
 use EFI::Database::Util;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_CANTCREAT);
 use EFI::Sequence::Type qw(:types get_sequence_type strip_domain);
 use EFI::SSN::Util::ID qw(resolve_mapping parse_cluster_map_file parse_metanode_map_file);
 use EFI::Options;
 
 
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
-
-
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
-
-my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
-my $dbh = $db->getHandle();
-if (not $dbh) {
-    die "Error connecting to database: " . $db->getError() . "\n";
-}
-
-
-
-
-# Parse the file that maps cluster numbers to sequence and node IDs; we use the cluster-sequence ID
-# mapping, not the cluster-node ID mapping
-my ($sourceClusterIdMap) = parse_cluster_map_file($opts->{cluster_map});
-
-# Strip any domain regions from the input IDs
-my ($clusterIdMap, $hasDomain) = stripDomainRegions($sourceClusterIdMap);
-$hasDomain = $hasDomain || ($opts->{sequence_type} and $opts->{sequence_type} =~ m/_domain$/);
-
-# Determine if the IDs provided are UniRef and if so get the input file contents
-# that maps UniRef ID to UniProt ID
-my ($idType, $metanodeMap) = parse_metanode_map_file($opts->{seqid_source_map});
-
-# If the input sequence type is not UniProt, then we expand the sequences from metanodes into the
-# list of UniProt IDs in the metanode mapping (metanodeMap)
-my $unirefMap;
-my $idMap;
-if ($idType ne SEQ_UNIPROT) {
-    $idMap = getUniprotIds($clusterIdMap, $idType, $metanodeMap);
-    if ($idType ne SEQ_REPNODE) {
-        $unirefMap = getUnirefMapping($idMap, $idType, $dbh);
+    my $db = new EFI::Database(config => $opts->{config}, db_name => $opts->{db_name});
+    my $dbh = $db->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => $db->getErrorCode(),
+            message => "Error connecting to database '$opts->{db_name}': " . $db->getError(),
+        );
     }
-} else {
-    $idMap = $clusterIdMap;
-}
 
 
+    # Parse the file that maps cluster numbers to sequence and node IDs; we use the cluster-sequence ID
+    # mapping, not the cluster-node ID mapping
+    my ($sourceClusterIdMap) = parse_cluster_map_file($opts->{cluster_map});
+
+    # Strip any domain regions from the input IDs
+    my ($clusterIdMap, $hasDomain) = stripDomainRegions($sourceClusterIdMap);
+    $hasDomain = $hasDomain || ($opts->{sequence_type} and $opts->{sequence_type} =~ m/_domain$/);
+
+    # Determine if the IDs provided are UniRef and if so get the input file contents
+    # that maps UniRef ID to UniProt ID
+    my ($idType, $metanodeMap) = parse_metanode_map_file($opts->{seqid_source_map});
+
+    # If the input sequence type is not UniProt, then we expand the sequences from metanodes into the
+    # list of UniProt IDs in the metanode mapping (metanodeMap)
+    my $unirefMap;
+    my $idMap;
+    if ($idType ne SEQ_UNIPROT) {
+        $idMap = getUniprotIds($clusterIdMap, $idType, $metanodeMap);
+        if ($idType ne SEQ_REPNODE) {
+            $unirefMap = getUnirefMapping($idMap, $idType, $dbh);
+        }
+    } else {
+        $idMap = $clusterIdMap;
+    }
 
 
-# Get the output directories (including domain)
-my $dirs = getIdListDirs($opts, $idType, $hasDomain);
-makeDirs($dirs, $idType);
+    # Get the output directories (including domain)
+    my $dirs = getIdListDirs($opts, $idType, $hasDomain);
+    makeDirs($dirs, $idType);
 
-# Save the IDs to output files, grouped by sequence type and numbered by cluster
-saveIdLists($idMap, $idType, $unirefMap, $dirs);
+    # Save the IDs to output files, grouped by sequence type and numbered by cluster
+    saveIdLists($idMap, $idType, $unirefMap, $dirs);
 
-# Save the original input IDs with domain regions, if the input is a domain network
-if ($hasDomain) {
-    saveDomainIdLists($sourceClusterIdMap, $idType, $dirs);
-}
+    # Save the original input IDs with domain regions, if the input is a domain network
+    if ($hasDomain) {
+        saveDomainIdLists($sourceClusterIdMap, $idType, $dirs);
+    }
 
-# Save singleton files, grouped by sequence type
-saveSingletons($opts->{singletons}, $idType, $dirs);
+    # Save singleton files, grouped by sequence type
+    saveSingletons($opts->{singletons}, $idType, $dirs);
 
-# Save mapping files with metadata
-saveClusterSizes($opts->{cluster_sizes}, $idMap, $unirefMap);
+    # Save mapping files with metadata
+    saveClusterSizes($opts->{cluster_sizes}, $idMap, $unirefMap);
+});
 
 
 
@@ -106,7 +106,10 @@ sub saveClusterSizes {
     my $clusterToId = shift;
     my $unirefMap = shift;
 
-    open my $fh, ">", $file or die "Unable to write to cluster size file '$file': $!";
+    open my $fh, ">", $file or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to cluster size file '$file': $!",
+    );
 
     my @headers = ("Cluster Number", "UniProt Cluster Size");
     push @headers, "UniRef90 Cluster Size" if $unirefMap->{uniref90};
@@ -371,7 +374,10 @@ sub saveClusterIdList {
     my $baseName = shift;
 
     my $allIdsPath = "${baseName}_All.txt";
-    open my $allIdsFh, ">", $allIdsPath or die "Unable to write to all IDs file '$allIdsPath': $!";
+    open my $allIdsFh, ">", $allIdsPath or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to all IDs file '$allIdsPath': $!",
+    );
 
     foreach my $cnum (@$clusters) {
         my $file = "${baseName}_Cluster_$cnum.txt";
@@ -382,7 +388,10 @@ sub saveClusterIdList {
         next if not $clusterToId->{$cnum};
 
         my @ids = @{ $clusterToId->{$cnum} };
-        open my $fh, ">", $file or die "Unable to open id list file '$file' for writing: $!";
+        open my $fh, ">", $file or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to open id list file '$file' for writing: $!",
+        );
         foreach my $id (@ids) {
             $fh->print("$id\n");
             $allIdsFh->print("$id\n");
@@ -415,8 +424,8 @@ sub makeDirs {
     };
 
     $makeDir->($dirs->{uniprot});
-    $makeDir->($dirs->{uniref90}) if ($idType eq SEQ_UNIREF90 or $idType eq SEQ_UNIREF50);
-    $makeDir->($dirs->{uniref50}) if $idType eq SEQ_UNIREF50;
+    $makeDir->($dirs->{uniref90}) if ($seqType eq SEQ_UNIREF90 or $seqType eq SEQ_UNIREF50);
+    $makeDir->($dirs->{uniref50}) if $seqType eq SEQ_UNIREF50;
 
     if ($dirs->{domain}) {
         $makeDir->($dirs->{domain});
@@ -484,8 +493,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("db-name=s", 1, "name of the EFI database to connect to for retrieving UniRef sequences");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     return $optParser->getOptions();

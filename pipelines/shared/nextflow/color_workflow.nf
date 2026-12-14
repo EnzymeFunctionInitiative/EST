@@ -306,16 +306,22 @@ workflow COMPUTE_COLOR_CLUSTER_WORKFLOW {
 }
 
 
-workflow COLOR_AND_RETRIEVE {
+workflow COLOR_AND_RETRIEVE_FROM_INFO {
     take:
         ssn_file
+        edgelist
+        index_seqid_map
+        seqid_source_map
+        domain_id_map
+        raw_sequence_type
+        ssn_sequences
 
     main:
-        //
-        // STEP 1: PARSE THE SSN
-        //
+        // Compute the clusters
+        compute_info = compute_clusters(edgelist, index_seqid_map)
 
-        computed = COMPUTE_COLOR_CLUSTER_WORKFLOW(ssn_file)
+        // Convert to value channel
+        sequence_type_val = raw_sequence_type.map { it.trim() }
 
         //
         // STEP 2: ID LISTS AND FASTA
@@ -325,7 +331,7 @@ workflow COLOR_AND_RETRIEVE {
         // if the input SSN is UniRef50, there will be three outputs: uniprot/cluster_N.txt,
         // uniref90/cluster_N.txt, and uniref50/cluster_N.txt, with one cluster_N.txt file
         // for each cluster in the network)
-        id_list_data = get_id_list(computed.cluster_id_map, computed.singletons, computed.seqid_source_map, computed.sequence_type)
+        id_list_data = get_id_list(compute_info.cluster_id_map, compute_info.singletons, seqid_source_map, sequence_type_val)
         id_list = id_list_data.uniprot_tuples
                               .transpose()
                               .concat(id_list_data.uniref90_tuples.transpose(),
@@ -335,23 +341,23 @@ workflow COLOR_AND_RETRIEVE {
                                       id_list_data.uniref50_domain_tuples.transpose())
 
         // Get the FASTA files for each cluster
-        fasta_files = get_fasta(id_list, computed.sequence_type, computed.domain_id_map, computed.ssn_sequences)
+        fasta_files = get_fasta(id_list, sequence_type_val, domain_id_map, ssn_sequences)
 
         //
         // STEP 3: ASSIGN COLORS AND RETRIEVE METADATA
         //
 
-        cluster_colors = assign_cluster_colors(computed.cluster_num_map)
+        cluster_colors = assign_cluster_colors(compute_info.cluster_num_map)
 
-        anno_tables = get_annotated_mapping_tables(computed.cluster_id_map, computed.seqid_source_map, cluster_colors)
+        anno_tables = get_annotated_mapping_tables(compute_info.cluster_id_map, seqid_source_map, cluster_colors)
 
         //
         // STEP 4: COMPUTE STATS
         //
 
-        cr_table = get_conv_ratio_table(computed.edgelist, computed.index_seqid_map, computed.cluster_id_map, computed.seqid_source_map)
+        cr_table = get_conv_ratio_table(edgelist, index_seqid_map, compute_info.cluster_id_map, seqid_source_map)
 
-        cluster_data = get_cluster_stats(computed.cluster_id_map, computed.seqid_source_map, computed.singletons)
+        cluster_data = get_cluster_stats(compute_info.cluster_id_map, seqid_source_map, compute_info.singletons)
 
         //
         // STEP 5: ZIP DIRECTORIES AND FILES
@@ -375,14 +381,51 @@ workflow COLOR_AND_RETRIEVE {
         cr_table
         cluster_stats = cluster_data.stats
         cluster_sizes = id_list_data.cluster_sizes
-        cluster_num_map = computed.cluster_num_map
-        cluster_id_map = computed.cluster_id_map
-        singletons = computed.singletons
-        metanode_map = computed.seqid_source_map
+        cluster_num_map = compute_info.cluster_num_map
+        cluster_id_map = compute_info.cluster_id_map
+        singletons = compute_info.singletons
+        metanode_map = seqid_source_map
         cluster_colors
         zipped_id_dirs
         zipped_fasta_dirs
         fasta_files
-        sequence_type = computed.sequence_type
+        sequence_type = sequence_type_val
+}
+
+
+workflow COLOR_AND_RETRIEVE {
+    take:
+        ssn_file
+
+    main:
+        // STEP 1: PARSE THE SSN
+        ssn_data = get_ssn_id_info(ssn_file)
+
+        color_work = COLOR_AND_RETRIEVE_FROM_INFO(
+            ssn_file,
+            ssn_data.edgelist,
+            ssn_data.index_seqid_map,
+            ssn_data.seqid_source_map,
+            ssn_data.domain_id_map,
+            ssn_data.sequence_type,
+            ssn_data.ssn_sequences
+        )
+
+    emit:
+        ssn_file = color_work.ssn_file
+        mapping_table = color_work.mapping_table
+        sp_clusters = color_work.sp_clusters
+        cr_table = color_work.cr_table
+        cluster_stats = color_work.cluster_stats
+        cluster_sizes = color_work.cluster_sizes
+        cluster_num_map = color_work.cluster_num_map
+        cluster_id_map = color_work.cluster_id_map
+        singletons = color_work.singletons
+        metanode_map = color_work.metanode_map
+        cluster_colors = color_work.cluster_colors
+        zipped_id_dirs = color_work.zipped_id_dirs
+        zipped_fasta_dirs = color_work.zipped_fasta_dirs
+        fasta_files = color_work.fasta_files
+        sequence_type = color_work.sequence_type
 }
 

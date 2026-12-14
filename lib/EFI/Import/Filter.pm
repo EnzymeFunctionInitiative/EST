@@ -9,13 +9,20 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../"; # Import libs
 
 use EFI::Database::Util;
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 
 sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Unable to create filter: missing dbh param" if not $args{dbh};
+    if (not $args{dbh}) {
+        EFI::Exception->throw(
+            code    => EX_SOFTWARE,
+            message => "Unable to create filter: missing dbh param",
+        );
+    }
 
     my $self = {};
     $self->{dbh} = $args{dbh};
@@ -40,8 +47,9 @@ sub getMatchedSequences {
     my $self = shift;
     my $ids = shift;
     my $sqlPattern = shift;
+    my $bindParams = shift || [];
 
-    my $matched = $self->{db_util}->batchRetrieveIds($ids, $sqlPattern, "accession");
+    my $matched = $self->{db_util}->batchRetrieveIds($ids, $sqlPattern, "accession", 0, $bindParams);
 
     return $matched;
 }

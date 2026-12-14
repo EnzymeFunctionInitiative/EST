@@ -25,10 +25,14 @@ sub new {
     my $appName = $args{app_name} // $0;
     $appName =~ s%^.*/([^/]+)$%$1%; # only show the script, not path
 
-    my $self = { app => $appName, help_desc => $args{desc} // "", max_line_len => 100 };
-    $self->{app} = $args{app_name} // $0;
-    $self->{help_desc} = $args{desc} // "";
-    $self->{ext_desc} = $args{ext_desc} // "";
+    my $self = {
+        app           => $appName,
+        help_desc     => $args{desc} // "",
+        ext_desc      => $args{ext_desc} // "",
+        max_line_len  => 100,
+        getopt_failed => 0,
+        errors        => [],
+    };
 
     bless $self, $class;
 
@@ -42,7 +46,7 @@ sub addOption {
     my $required = shift;
     my $help = shift || "";
     my $resultType = shift || OPT_VALUE;
-    my $defaultVal = shift || "";
+    my $defaultVal = defined $_[0] ? shift : "";
 
     # The input string in $optSpec is something like --test-arg=s, so remove the dashes at the start
     my $getoptName = $optSpec =~ s/^\-+//r;
@@ -75,11 +79,11 @@ sub parseOptions {
     my $self = shift;
 
     $self->addOption("help", 0, "display this message");
-    $self->processOptions();
+    my $getoptOk = $self->processOptions();
 
     $self->{errors} = $self->validate();
 
-    return @{ $self->{errors} } == 0;
+    return ($getoptOk && @{ $self->{errors} } == 0) ? 1 : 0;
 }
 
 
@@ -112,7 +116,8 @@ sub validate {
 
     my @errors;
     foreach my $optKey (keys %{ $self->{options} }) {
-        if ($self->{options}->{$optKey}->{required} and not $self->{options}->{$optKey}->{result}) {
+        my $val = $self->{options}->{$optKey}->{result};
+        if ($self->{options}->{$optKey}->{required} and (not defined $val or not length($val))) {
             push @errors, $optKey;
         }
     }
@@ -133,11 +138,13 @@ sub processOptions {
 
     my $opts = {};
     my $result = GetOptions($opts, @optionNames);
+    $self->{getopt_failed} = $result ? 0 : 1;
     foreach my $opt (keys %$opts) {
         my $optKey = $self->{opt_map}->{$opt};
         my $val = $opts->{$opt} // $self->{options}->{$optKey}->{default};
         $self->{options}->{$optKey}->{result} = $val;
     }
+    return $result ? 1 : 0;
 }
 
 
@@ -220,8 +227,11 @@ sub printHelp {
 
     my @extraErrors = @$extraErrors;
     # Print any errors that were discovered during validation
-    if ((@{ $self->{errors} } or @extraErrors) and not $self->wantHelp()) {
+    if ((@{ $self->{errors} } or @extraErrors or $self->{getopt_failed}) and not $self->wantHelp()) {
         $text .= "\nErrors:\n";
+        if ($self->{getopt_failed}) {
+            $text .= "    Invalid or unrecognized command-line option(s)\n";
+        }
         map { $text .= "    Missing or invalid argument --$self->{options}->{$_}->{opt}\n"; } @{ $self->{errors} };
         if (@extraErrors) {
             map { $text .= "    $_\n"; } @extraErrors;

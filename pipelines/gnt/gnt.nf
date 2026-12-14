@@ -1,8 +1,31 @@
 
-include { COLOR_AND_RETRIEVE; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
+include { COLOR_AND_RETRIEVE_FROM_INFO; get_ssn_id_info; sanitize_xgmml } from "../shared/nextflow/color_workflow.nf"
 include { prepareSsnFilename; merge_stats; unzip_ssn; writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
 cluster_data_dir = "cluster-data"
+
+
+process check_ena_context {
+    input:
+        path edgelist
+        path index_seqid_map
+        path seqid_source_map
+    output:
+        path "${edgelist}", emit: edgelist
+        path "${index_seqid_map}", emit: index_seqid_map
+        path "${seqid_source_map}", emit: seqid_source_map
+
+    script:
+    """
+    perl $projectDir/check_ena_context.pl \
+        --edgelist ${edgelist} \
+        --index-seqid-map ${index_seqid_map} \
+        --seqid-source-map ${seqid_source_map} \
+        --config ${params.efi_config} \
+        --db-name ${params.efi_db} \
+        --require-clusters
+    """
+}
 
 
 process create_gnns {
@@ -80,7 +103,7 @@ process color_gnt_ssn {
     """
     perl $projectDir/color_gnt_xgmml.pl --ssn $ssn_file --color-gnt-ssn ${color_ssn_file} \
         --metanode-map ${metanode_map} --gnd ${gnd} --cluster-map $cluster_id_map \
-        --cluster-num-map $cluster_num_map --cluster-color-map cluster_colors.txt \
+        --cluster-num-map $cluster_num_map --cluster-color-map ${cluster_colors} \
         --stats color_ssn_stats.json
     zip color_ssn.xgmml.zip "${color_ssn_file}"
     """
@@ -113,9 +136,22 @@ workflow {
 
     ssn_file = sanitize_xgmml(raw_ssn_file)
 
+    // Fast pre-flight validation of SSN clusters and ENA genomic context before running
+    // expensive cluster FASTA retrieval, annotations, and zipping (Mode 4: exits 83 / 87)
+    ssn_data = get_ssn_id_info(ssn_file)
+    ena_checked = check_ena_context(ssn_data.edgelist, ssn_data.index_seqid_map, ssn_data.seqid_source_map)
+
     // Files are published to params.final_output_dir by the processes inside the
     // color_and_retrieve workflow
-    color_work = COLOR_AND_RETRIEVE(ssn_file)
+    color_work = COLOR_AND_RETRIEVE_FROM_INFO(
+        ssn_file,
+        ena_checked.edgelist,
+        ena_checked.index_seqid_map,
+        ena_checked.seqid_source_map,
+        ssn_data.domain_id_map,
+        ssn_data.sequence_type,
+        ssn_data.ssn_sequences
+    )
 
     // Compute the GNN and GND data and create the GNN XGMML files
     gnn_data = create_gnns(color_work.cluster_id_map, color_work.singletons, color_work.metanode_map, color_work.ssn_file)

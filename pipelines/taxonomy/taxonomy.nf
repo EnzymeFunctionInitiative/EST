@@ -4,6 +4,9 @@ include { create_blast_db } from "../shared/nextflow/blast.nf"
 include { visualize_length_histograms } from "../shared/nextflow/reporting.nf"
 include { writeRunCompletion; writeRunInfo } from "../shared/nextflow/util.nf"
 
+// Minimum surviving sequences required by the Taxonomy pipeline
+MIN_SEQUENCES = 1
+
 process process_sunburst_stats {
     publishDir params.final_output_dir, mode: 'copy'
     input:
@@ -38,17 +41,29 @@ process get_length_histogram_fasta {
     """
 }
 
+process get_uniprot_ids {
+    input:
+        path accession_table
+    output:
+        path "uniprot_ids.txt"
+
+    script:
+    """
+    awk 'NR > 1 {print \$1}' ${accession_table} > uniprot_ids.txt
+    """
+}
+
 workflow {
     writeRunInfo()
 
     // We get sequence IDs and basic metadata from the input source, including those in FASTA files
-    source_data = GET_SOURCE_IDS()
+    source_data = GET_SOURCE_IDS(MIN_SEQUENCES)
 
     user_filter_file = get_user_filter_file()
 
     // Filter on all sequence IDs including UniRef, and including IDs in FASTA files.
     // The last parameter is empty (used only for generatessn)
-    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version)
+    sequence_id_files = filter_ids(source_data.source_ids, source_data.source_meta, source_data.source_stats, Channel.value([]), user_filter_file, params.sequence_version, MIN_SEQUENCES)
 
     // Get sunburst data for all sequence IDs, after filtering
     sunburst_data = get_sunburst_data(sequence_id_files.accession_table, sequence_id_files.sequence_metadata)
@@ -56,8 +71,11 @@ workflow {
     // Process the sunburst_stats.json and import_stats.json files
     process_sunburst_stats(sunburst_data.stats_file, sequence_id_files.import_stats)
 
+    // Get the list of UniProt IDs from the accession table
+    uniprot_id_file = get_uniprot_ids(sequence_id_files.accession_table)
+
     // Get fasta file of UniProtKB-level sequences
-    fasta_file = get_sequences(sequence_id_files.accession_table, params.fasta_db)
+    fasta_file = get_sequences(uniprot_id_file, params.fasta_db)
 
     // Plot the sequence lengths for UniProtKB, Uniref90, Uniref50
     seq_versions = ["uniprot", "uniref90", "uniref50"]

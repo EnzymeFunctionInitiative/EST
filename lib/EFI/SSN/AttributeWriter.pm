@@ -12,6 +12,8 @@ use lib dirname(abs_path(__FILE__)) . "/../..";
 
 use EFI::Annotations;
 use EFI::Annotations::Fields qw(:color);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_EFI_INVALID_SSN);
 
 use parent qw(EFI::Xgmml::Writer);
 
@@ -40,7 +42,19 @@ sub addAttributeHandler {
 sub write {
     my $self = shift;
 
-    my $reader = XML::LibXML::Reader->new(location => $self->{ssn}) or die "Cannot read input XGMML file '$self->{ssn}': $!";
+    if (not defined $self->{ssn} or not -f $self->{ssn}) {
+        EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Input XGMML SSN file '" . ($self->{ssn} // "") . "' does not exist",
+        );
+    }
+    my $reader = eval { XML::LibXML::Reader->new(location => $self->{ssn}) };
+    if ($@ || not $reader) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_SSN,
+            message => "Cannot read input XGMML file '$self->{ssn}': " . ($@ || $! || "invalid XML"),
+        );
+    }
     $self->{reader} = $reader;
 
     $self->open();

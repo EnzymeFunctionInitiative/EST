@@ -10,6 +10,9 @@ use lib dirname(abs_path(__FILE__)) . "/../../../"; # Import libs
 use parent qw(EFI::Import::Source);
 
 use EFI::Annotations::Fields qw(FIELD_SEQ_LEN_KEY :source);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_EFI_BLAST_NO_HITS);
+use EFI::Util::FASTA qw(validate_blast_query_file);
 
 
 our $TYPE_NAME = "blast";
@@ -63,9 +66,16 @@ sub loadFromSource {
     my $self = shift;
     my $destSeqData = shift; # populate this
 
-    my ($ids, $unmatched) = $self->parseBlastResults();
-
     my $querySeq = $self->loadQuerySequence();
+
+    my ($ids, $unmatched) = $self->parseBlastResults();
+    if (scalar(@$ids) == 0) {
+        EFI::Exception->throw(
+            code         => EX_EFI_BLAST_NO_HITS,
+            message      => "BLAST search returned 0 matched sequences in the EFI database.",
+            user_message => "Option A (Sequence BLAST) returned 0 database matches at the configured e-value threshold. Please relax the e-value threshold or verify your query sequence.",
+        );
+    }
 
     my $numIds = $self->makeMetadata($ids, $querySeq, $destSeqData);
 
@@ -134,7 +144,10 @@ sub makeMetadata {
 sub parseBlastResults {
     my $self = shift;
 
-    open my $fh, "<", $self->{blast_output} or die "Unable to read blast output file '$self->{blast_output}': $!";
+    open my $fh, "<", $self->{blast_output} or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read blast output file '$self->{blast_output}': $!",
+    );
 
     #cat init.blast | grep -v '#' | cut -f 1,2,3,4,12 | sort -k5,5nr > init_blast.tab
 
@@ -194,19 +207,7 @@ sub parseBlastResults {
 sub loadQuerySequence {
     my $self = shift;
 
-    open my $fh, "<", $self->{blast_query} or die "Unable to read query file $self->{blast_query}: $!";
-
-    my $seq = "";
-    while (my $line = <$fh>) {
-        chomp($line);
-        next if $line =~ m/^>/;
-        $seq .= $line;
-    }
-    $seq =~ s/\s//gs;
-
-    close $fh;
-
-    return $seq;
+    return validate_blast_query_file($self->{blast_query});
 }
 
 

@@ -74,11 +74,16 @@ process cgfp_quantify {
     script:
     def search_program  = ""
     def sb_src          = ""
+    if (!params.shortbred_src_dir) {
+        error "params.shortbred_src_dir must be configured for cgfp_quantify"
+    }
     if (params.sb_identify_method == "diamond") {
         search_program  = "--search_program diamond"
         sb_src          = "${params.shortbred_src_dir}/shortbred_diamond"
-    } else if (params.sb_identify_method) {
+    } else if (params.sb_identify_method == "blast") {
         sb_src          = "${params.shortbred_src_dir}/shortbred_blast"
+    } else {
+        error "Invalid params.sb_identify_method '${params.sb_identify_method}': expected 'blast' or 'diamond'"
     }
 
     """

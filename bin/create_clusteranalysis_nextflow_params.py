@@ -6,6 +6,12 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
 
 NXF_SCRIPT = "pipelines/clusteranalysis/clusteranalysis.nf"
 DEFAULT_MAX_MSA_SEQ = 750
@@ -31,22 +37,14 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     """
     Validate arguments and test file paths and rewrite them to be absolute
     """
-    fail = False
-
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if not os.path.exists(args.ssn_input):
-        print(f"SSN Input file '{args.ssn_input}' does not exist")
-        fail = True
-    
+        raise EFINoInputError(f"SSN Input file '{args.ssn_input}' does not exist")
+
     if len(glob.glob(f"{args.fasta_db}.*")) == 0:
-        print(f"FASTA database '{args.fasta_db}' not found")
-        fail = True
+        raise EFINoInputError(f"FASTA database '{args.fasta_db}' not found")
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
@@ -54,34 +52,28 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     # Consensus residue computation is optional, but if specified it requires two additional arguments
     if args.compute_cons_res:
         if not args.residues or not args.pid_thresholds:
-            print(f"Both --residues and --pid-threshold must be passed when --compute-cons-res is specified")
-            fail = True
+            raise EFIUsageError(
+                "Both --residues and --pid-thresholds must be passed when --compute-cons-res is specified"
+            )
 
-        if args.pid_thresholds:
-            try:
-                pid_list = [float(x.strip()) for x in args.pid_thresholds.split(',')]
-                if any(x < 0 or x > 100 for x in pid_list):
-                    print(f"--pid-threshold values must be >= 0 and <= 100")
-                    fail = True
-                args.pid_thresholds = pid_list
-            except ValueError:
-                print(f"--pid-threshold must be a comma-separated list of percentages from 0-100")
-                fail = True
+        try:
+            pid_list = [float(x.strip()) for x in args.pid_thresholds.split(',')]
+        except ValueError as e:
+            raise EFIUsageError(
+                "--pid-thresholds must be a comma-separated list of percentages from 0-100"
+            ) from e
+        if any(x < 0 or x > 100 for x in pid_list):
+            raise EFIUsageError("--pid-thresholds values must be >= 0 and <= 100")
+        args.pid_thresholds = pid_list
 
-        if args.residues:
-            r_list = [x.strip() for x in args.residues.split(',')]
-            args.residues = r_list
+        args.residues = [x.strip() for x in args.residues.split(',')]
     else:
         args.residues = ""
         args.pid_thresholds = []
 
-    if fail:
-        print("Failed to render params template")
-        exit(1)
-    else:
-        args.ssn_input = os.path.abspath(args.ssn_input)
-        args.fasta_db = os.path.abspath(args.fasta_db)
-        return args
+    args.ssn_input = os.path.abspath(args.ssn_input)
+    args.fasta_db = os.path.abspath(args.fasta_db)
+    return args
     
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Render params.yml for Color SSN nextflow pipeline")
@@ -115,13 +107,22 @@ def render_params(ssn_input, efi_config, efi_db, fasta_db, output_dir,
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

@@ -1,5 +1,8 @@
+import os
 
 import pandas as pd
+
+from pyEFI.exit_codes import EFIDataError, EFIIOError, EFINoInputError
 
 
 def count_lengths(count_file: str, frac: float) -> pd.DataFrame:
@@ -21,10 +24,28 @@ def count_lengths(count_file: str, frac: float) -> pd.DataFrame:
     -------
         A pandas DataFrame object with "count" and "length" columns
     """
-    df = pd.read_csv(count_file, sep='\s+')
+    if not os.path.isfile(count_file):
+        raise EFINoInputError(f"Length count file '{count_file}' does not exist")
+
+    try:
+        df = pd.read_csv(count_file, sep=r'\s+')
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
+        raise EFIDataError(f"Malformed or empty length count file '{count_file}': {e}") from e
+    except OSError as e:
+        raise EFIIOError(f"Unable to read length count file '{count_file}': {e}") from e
+
+    if "length" not in df.columns or "count" not in df.columns:
+        raise EFIDataError(
+            f"Length count file '{count_file}' must contain 'length' and 'count' columns"
+        )
 
     # sort numerically, in case the data didn't come in sorted
-    df["length"] = pd.to_numeric(df["length"])
+    try:
+        df["length"] = pd.to_numeric(df["length"])
+        df["count"] = pd.to_numeric(df["count"])
+    except (ValueError, TypeError) as e:
+        raise EFIDataError(f"Non-numeric values in length count file '{count_file}': {e}") from e
+
     df = df.sort_values(by="length").reset_index(drop=True)
 
     df["sequence_sum"] = df["count"].cumsum()
@@ -63,6 +84,8 @@ def compute_outlying_groups(group_edge_counts: pd.DataFrame, min_num_edges: int,
         A set of group numbers to exclude
     """
     sizes = sorted(group_edge_counts.itertuples(index=False))
+    if not sizes:
+        return set()
 
     lower_bound_idx = 0
     upper_bound_idx = 0
@@ -85,7 +108,8 @@ def compute_outlying_groups(group_edge_counts: pd.DataFrame, min_num_edges: int,
     if upper_bound_idx - lower_bound_idx + 1 < min_num_groups:
         return set()
     else:
-        groups_to_keep = set(k.alignment_score for k in sizes[lower_bound_idx:-upper_bound_idx])
+        end_idx = len(sizes) - upper_bound_idx
+        groups_to_keep = set(k.alignment_score for k in sizes[lower_bound_idx:end_idx])
         return set([k.alignment_score for k in sizes]) - groups_to_keep
 
 
@@ -105,5 +129,8 @@ def delete_outlying_groups(stats: pd.DataFrame, groups_to_delete: set) -> pd.Dat
     -------
         Metadata dict with groups removed
     """
+    if "alignment_score" not in stats.columns:
+        raise EFIDataError("Boxplot stats DataFrame is missing required 'alignment_score' column")
     return stats[~stats["alignment_score"].isin(groups_to_delete)]
+
 

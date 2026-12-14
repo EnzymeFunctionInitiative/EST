@@ -5,6 +5,8 @@ use strict;
 use warnings;
 
 use Exporter qw(import);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CONFIG);
 our @EXPORT_OK = qw(parse_metagenome_info parse_shortbred_cdhit_table);
 
 
@@ -13,7 +15,12 @@ sub parse_metagenome_info {
 
     if (-d $db) {
         my $listingFile = "$db/db.list";
-        die "Unable to find $db listing file at $listingFile" if not -f $listingFile;
+        if (not -f $listingFile) {
+            EFI::Exception->throw(
+                code    => EX_CONFIG,
+                message => "Unable to find $db listing file at '$listingFile'",
+            );
+        }
         $db = $listingFile;
     }
 
@@ -21,10 +28,18 @@ sub parse_metagenome_info {
     # for the list file that contains the sample IDs and metadata
     elsif (not -f $db) {
         $db = "$db.list";
-        die "Unable to find $db listing file" if not -f $db;
+        if (not -f $db) {
+            EFI::Exception->throw(
+                code    => EX_NOINPUT,
+                message => "Unable to find metagenome listing file '$db'",
+            );
+        }
     }
 
-    open my $fh, "<", $db or die "Unable to read database metadata listing '$db': $!";
+    open my $fh, "<", $db or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read database metadata listing '$db': $!",
+    );
 
     my %headers; # This maps column index to column name (e.g. { 0 => "sample_id", 1 => "body_site", 2 => "gender" })
     my %metadata;

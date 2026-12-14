@@ -1,10 +1,20 @@
-
 import argparse
 import os
+import sys
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
 
 import pandas as pd
 
 from pyEFI.cli import parse_proxies
+from pyEFI.exit_codes import (
+    EFIDataError,
+    EFINoInputError,
+    EFIProtocolError,
+    run_cli,
+)
 from pyEFI.plot import draw_boxplot, draw_histogram
 from pyEFI.processing import compute_outlying_groups, delete_outlying_groups
 
@@ -58,14 +68,9 @@ def parse_args(parser):
     args.proxies = parse_proxies(args.proxies)
 
     # Validate input filepaths
-    fail = False
     if not os.path.exists(args.boxplot_stats):
-        print(f"BLAST output '{args.boxplot_stats}' does not exist")
-        fail = True
-    if fail:
-        exit(1)
-    else:
-        return args
+        raise EFINoInputError(f"BLAST output '{args.boxplot_stats}' does not exist")
+    return args
 
 
 def main(
@@ -81,7 +86,22 @@ def main(
 ):
     # Compute groups and trim outliers
     print("Loading output data")
-    df = pd.read_parquet(boxplot_stats)
+    try:
+        df = pd.read_parquet(boxplot_stats)
+    except ValueError as e:
+        raise EFIDataError(f"Unable to parse boxplot stats Parquet '{boxplot_stats}': {e}") from e
+
+    required_cols = {
+        "alignment_score", "edge_count",
+        "al_whislo", "al_q1", "al_med", "al_q3", "al_whishi",
+        "pident_whislo", "pident_q1", "pident_med", "pident_q3", "pident_whishi",
+    }
+    missing_cols = sorted(required_cols - set(df.columns))
+    if missing_cols:
+        raise EFIProtocolError(
+            f"Boxplot stats Parquet '{boxplot_stats}' missing required column(s): {', '.join(missing_cols)}"
+        )
+
     df["_label"] = ""
 
     print("Computing groups to discard")
@@ -147,7 +167,8 @@ def main(
     )
 
 
-if __name__ == "__main__":
+@run_cli
+def cli_main():
     args = parse_args(create_parser())
     main(
         args.boxplot_stats,
@@ -160,3 +181,7 @@ if __name__ == "__main__":
         args.output_type,
         args.proxies
     )
+
+
+if __name__ == "__main__":
+    cli_main()

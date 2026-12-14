@@ -6,6 +6,8 @@ use FindBin;
 
 use lib "$FindBin::Bin/../../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT EX_CANTCREAT);
 use EFI::Options;
 use EFI::SSN::AttributeWriter;
 use EFI::SSN::AttributeWriter::Handler::ShortBredQuantify;
@@ -13,30 +15,31 @@ use EFI::SSN::Util::ID qw(parse_metanode_map_file);
 use EFI::Util::ShortBRED qw(parse_shortbred_cdhit_table parse_metagenome_info);
 
 
-# Exits if help is requested or errors are encountered
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    # Exits if help is requested or errors are encountered
+    my $opts = validateAndProcessOptions();
 
 
+    my $cdhitData = parse_shortbred_cdhit_table($opts->{cdhit_table});
 
-my $cdhitData = parse_shortbred_cdhit_table($opts->{cdhit_table});
+    my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
 
-my ($idType, $sourceIdMap) = parse_metanode_map_file($opts->{seqid_source_map});
+    my $metagenomeInfo = parse_metagenome_info($opts->{metagenome_db});
 
-my $metagenomeInfo = parse_metagenome_info($opts->{metagenome_db});
-
-my $abundanceData = parseAbundanceData($opts->{protein_abundance}, $opts->{cluster_abundance});
-
-
-my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
-
-my $handler = new EFI::SSN::AttributeWriter::Handler::ShortBredQuantify(abundance_data => $abundanceData, metagenome_info => $metagenomeInfo, metanode_map => $sourceIdMap, cdhit => $cdhitData);
-$xwriter->addAttributeHandler($handler);
+    my $abundanceData = parseAbundanceData($opts->{protein_abundance}, $opts->{cluster_abundance});
 
 
-$xwriter->write();
+    my $xwriter = new EFI::SSN::AttributeWriter(ssn => $opts->{input}, output_file => $opts->{output});
+
+    my $handler = new EFI::SSN::AttributeWriter::Handler::ShortBredQuantify(abundance_data => $abundanceData, metagenome_info => $metagenomeInfo, metanode_map => $sourceIdMap, cdhit => $cdhitData);
+    $xwriter->addAttributeHandler($handler);
 
 
-saveMetagenomeDesc($metagenomeInfo, $opts->{metagenome_desc});
+    $xwriter->write();
+
+
+    saveMetagenomeDesc($metagenomeInfo, $opts->{metagenome_desc});
+});
 
 
 
@@ -61,7 +64,10 @@ sub saveMetagenomeDesc {
     my $metagenomeInfo = shift;
     my $descFile = shift;
 
-    open my $fh, ">", $descFile or die "Unable to write to metagenome description file '$descFile': $!";
+    open my $fh, ">", $descFile or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to metagenome description file '$descFile': $!",
+    );
 
     my $headerWritten = 0;
     foreach my $id (sort keys %$metagenomeInfo) {
@@ -95,7 +101,10 @@ sub parseAbundanceData {
     my $data = { metagenomes => [], proteins => {}, clusters => {} };
 
     if (defined $protFile and -f $protFile) {
-        open my $pfh, "<", $protFile or die "Unable to open protein file $protFile: $!";
+        open my $pfh, "<", $protFile or EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Unable to open protein abundance file '$protFile': $!",
+        );
 
         my $header = <$pfh>;
         chomp($header);
@@ -123,7 +132,10 @@ sub parseAbundanceData {
     }
 
     if (defined $clustFile and -f $clustFile) {
-        open my $cfh, $clustFile or die "Unable to open cluster file $clustFile: $!";
+        open my $cfh, "<", $clustFile or EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Unable to open cluster abundance file '$clustFile': $!",
+        );
 
         my $header = <$cfh>;
         chomp($header);
@@ -167,8 +179,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("title=s", 1, "SSN title to save");
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -177,8 +193,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --input path '$opts->{input}'" if not -f $opts->{input};
 
     if (@errors) {
-        print $optParser->printHelp(\@errors);
-        exit(1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;

@@ -13,6 +13,8 @@ use lib dirname(abs_path(__FILE__)) . "/../../../../";
 use parent qw(EFI::GNT::GNN::XgmmlWriter);
 
 use EFI::Annotations::Fields qw(FIELD_CYTOSCAPE_COLOR);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 use EFI::GNT::GNN::XgmmlWriter::Util;
 use EFI::GNT::GNN::Hubs qw(NONE_PFAM FILTER_COOCCURRENCE);
 
@@ -22,7 +24,10 @@ sub new {
     my %args = @_;
 
     my $self = $class->SUPER::new(%args);
-    $self->{gnt_anno} = $args{gnt_anno} || die "Require EFI::GNT::Annotations gnt_anno arg";
+    $self->{gnt_anno} = $args{gnt_anno} || EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require EFI::GNT::Annotations gnt_anno arg",
+    );
     $self->{util} = new EFI::GNT::GNN::XgmmlWriter::Util(gnt_anno => $args{gnt_anno});
     #$self->{colors} is created by the parent class
 

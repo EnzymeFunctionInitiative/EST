@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../../"; # Import libs
 use parent qw(EFI::Import::Filter);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT);
 use EFI::Sequence::Type qw(is_unknown_sequence);
 
 
@@ -26,7 +28,10 @@ sub new {
 sub parseIdList {
     my $self = shift;
 
-    open my $fh, "<", $self->{id_list_file} or die "Unable to read explicit ID list file '$self->{id_list_file}': $!";
+    open my $fh, "<", $self->{id_list_file} or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read explicit ID list file '$self->{id_list_file}': $!",
+    );
 
     my $ids = {};
     while (my $line = <$fh>) {

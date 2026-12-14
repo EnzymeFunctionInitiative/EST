@@ -6,6 +6,9 @@ use warnings;
 
 use XML::LibXML::Reader;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT EX_EFI_INVALID_SSN);
+
 
 sub new {
     my ($class, %args) = @_;
@@ -54,14 +57,29 @@ sub parse {
     my $self = shift;
     my %args = @_;
 
-    my $reader = XML::LibXML::Reader->new(location => $self->{input}) or die "cannot read $self->{input}\n";
+    if (not defined $self->{input} or not -f $self->{input}) {
+        EFI::Exception->throw(
+            code    => EX_NOINPUT,
+            message => "Input XGMML SSN file '" . ($self->{input} // "") . "' does not exist",
+        );
+    }
+    my $reader = eval { XML::LibXML::Reader->new(location => $self->{input}) };
+    if ($@ || not $reader) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_SSN,
+            message => "Cannot read XGMML file '$self->{input}': " . ($@ || $! || "invalid XML"),
+        );
+    }
     $self->{current_node_id} = "";
 
     my $id_idx = $self->{id_idx};
 
     my $edgelistFh;
     if ($args{edgelist_file}) {
-        open $edgelistFh, ">", $args{edgelist_file} or die "Unable to open edgelist file '$args{edgelist_file}' for writing: $!";
+        open $edgelistFh, ">", $args{edgelist_file} or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to open edgelist file '$args{edgelist_file}' for writing: $!",
+        );
     }
 
     my $TYPE_ELEMENT = XML_READER_TYPE_ELEMENT;

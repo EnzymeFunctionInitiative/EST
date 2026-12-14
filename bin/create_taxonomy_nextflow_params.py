@@ -6,6 +6,14 @@ import json
 import os
 
 import shared_args
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
+from pyEFI.fasta_validation import validate_protein_fasta
+from pyEFI.filter_validation import validate_filter_specs
 
 NXF_SCRIPT = "pipelines/taxonomy/taxonomy.nf"
 
@@ -39,25 +47,21 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     Test file path and rewrite them to be absolute. Ensures target directory
     exists and is empty. Modifies ``args`` parameter
     """
-    fail = False
-
     # Check for shared args validity
-    validated_args = shared_args.check_args(args)
-    if validated_args is None:
-        fail = True
-    else:
-        args = validated_args
+    args = shared_args.check_args(args)
 
     if len(glob.glob(f"{args.fasta_db}.*")) == 0:
-        print(f"FASTA database '{args.fasta_db}' not found")
-        fail = True
+        raise EFINoInputError(f"FASTA database '{args.fasta_db}' not found")
 
-    # Handle a sequence-specifying input file for BLAST, ACCESSION, and FASTA input modes
+    # Handle a sequence-specifying input file for ACCESSION and FASTA input modes
+    if args.import_mode in ("fasta", "accessions") and not args.input_file:
+        raise EFIUsageError(f"Import mode '{args.import_mode}' requires --input-file")
     if args.input_file and not os.path.exists(args.input_file):
-        print(f"Input file for sequence importing '{args.input_file}' does not exist")
-        fail = True
+        raise EFINoInputError(f"Input file for sequence importing '{args.input_file}' does not exist")
     elif args.input_file:
         args.input_file = os.path.abspath(args.input_file)
+        if args.import_mode == "fasta":
+            validate_protein_fasta(args.input_file, min_sequences=1)
 
     if args.workflow_def is None:
         args.workflow_def = os.path.abspath(NXF_SCRIPT)
@@ -65,15 +69,13 @@ def check_args(args: argparse.Namespace) -> argparse.Namespace:
     # Can't validate in the argparse library because --family can be used in modes other family
     # and in that case it is optional; when mode is family then it is required so we validate here
     if args.import_mode == "family" and not args.families:
-        print(f"Family mode requires --families argument")
-        fail = True
+        raise EFIUsageError("Family mode requires --families argument")
+
+    if args.filter:
+        validate_filter_specs(args.filter)
 
     args.sequence_filter = args.filter
     del args.filter
-
-    if fail:
-        print("Failed to render params template")
-        exit(1)
 
     return args
 
@@ -109,13 +111,22 @@ def render_params(output_dir, import_mode, sequence_version, job_id, efi_config,
     params = {key: value for key, value in params.items() if value != None}
 
     params_file = os.path.join(output_dir, shared_args.PARAMS_NAME)
-    with open(params_file, "w") as f:
-        json.dump(params, f, indent=4)
+    try:
+        with open(params_file, "w") as f:
+            json.dump(params, f, indent=4)
+    except OSError as e:
+        raise EFICantCreatError(f"Could not write params file '{params_file}': {e}") from e
     print(f"Wrote params to '{params_file}'")
     return params_file
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = check_args(create_parser().parse_args())
     params_file = render_params(**vars(args))
     shared_args.save_run_script(args, workflow_def=args.workflow_def, params_file=params_file)
+
+
+if __name__ == "__main__":
+    main()
 

@@ -10,6 +10,8 @@ use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Database;
 use EFI::Database::Schema qw(:dbi);
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_USAGE EX_NOINPUT);
 use EFI::IdMapping::Util;
 use EFI::Annotations;
 use EFI::Annotations::Fields qw(:annotations ANNO_ROW_SEP);
@@ -19,117 +21,130 @@ use EFI::Sequence::Type qw(is_unknown_sequence :types);
 
 
 my ($annoOut, $metaFileIn, $configFile, $dbName, $annoSpecFile, $idListFile);
-my $result = GetOptions(
-    "ssn-anno-out=s"        => \$annoOut,
-    "seq-meta-in=s"         => \$metaFileIn,
-    "config=s"              => \$configFile,
-    "db-name=s"             => \$dbName,
-    "anno-spec-file=s"      => \$annoSpecFile,      # if this is specified we only write out the attributes listed in the file
-    "filter-id-list=s"      => \$idListFile,
-);
+my ($anno, $dbh, $inputIds, $metaAttrs, $unirefVersion, $clusterField, $clusterSizeField, $annoSpec, %idTypes);
+
+run_cli(sub {
+    my $result = GetOptions(
+        "ssn-anno-out=s"        => \$annoOut,
+        "seq-meta-in=s"         => \$metaFileIn,
+        "config=s"              => \$configFile,
+        "db-name=s"             => \$dbName,
+        "anno-spec-file=s"      => \$annoSpecFile,      # if this is specified we only write out the attributes listed in the file
+        "filter-id-list=s"      => \$idListFile,
+    );
+
+    if (!$result) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Invalid command-line options");
+    }
+    if (not $configFile) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --config argument");
+    }
+    if (not -f $configFile) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "Configuration file '$configFile' does not exist");
+    }
+    if (not $metaFileIn) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --seq-meta-in argument");
+    }
+    if (not -f $metaFileIn) {
+        EFI::Exception->throw(code => EX_NOINPUT, message => "Input sequence metadata file '$metaFileIn' does not exist");
+    }
+    if (not $annoOut) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --ssn-anno-out argument");
+    }
+    if (not $dbName) {
+        EFI::Exception->throw(code => EX_USAGE, message => "Missing required --db-name argument");
+    }
 
 
-if (not $configFile or not -f $configFile) {
-    die "Missing configuration file argument or doesn't exist.";
-}
-
-die "Missing --meta-file input length info file" if not $metaFileIn or not -f $metaFileIn;
-die "Missing --out output annotation (struct.out) file" if not $annoOut;
-die "Missing --db-name argument" if not $dbName;
-
-
-my $anno = new EFI::Annotations;
-my $db = new EFI::Database(config => $configFile, db_name => $dbName);
-my $dbh = $db->getHandle();
-if (not $dbh) {
-    die "Error connecting to database: " . $db->getError() . "\n";
-}
+    $anno = new EFI::Annotations;
+    my $db = new EFI::Database(config => $configFile, db_name => $dbName);
+    $dbh = $db->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => $db->getErrorCode(),
+            message => "Error connecting to database '$dbName': " . $db->getError(),
+        );
+    }
 
 
+    $idTypes{&GENBANK} = uc GENBANK;
+    $idTypes{&GI} = uc GI;
+    $idTypes{&NCBI} = uc NCBI;
 
 
-my %idTypes;
-$idTypes{&GENBANK} = uc GENBANK;
-$idTypes{&GI} = uc GI;
-$idTypes{&NCBI} = uc NCBI;
+    $inputIds = new EFI::Sequence::Collection();
+    my $outputIds = new EFI::Sequence::Collection();
+
+    $inputIds->load($metaFileIn);
+    my $accessions = $inputIds->getSequenceIds();
+    $metaAttrs = $inputIds->getFields();
 
 
+    $unirefVersion = "";
+    $clusterField = "";
+    $clusterSizeField = "";
+    if (grep { $_ eq FIELD_UNIREF90_IDS } @{ $metaAttrs }) {
+        $unirefVersion = SEQ_UNIREF90;
+        $clusterField = FIELD_UNIREF90_IDS;
+        $clusterSizeField = FIELD_UNIREF90_CLUSTER_SIZE;
+    } elsif (grep { $_ eq FIELD_UNIREF50_IDS } @{ $metaAttrs }) {
+        $unirefVersion = SEQ_UNIREF50;
+        $clusterField = FIELD_UNIREF50_IDS;
+        $clusterSizeField = FIELD_UNIREF50_CLUSTER_SIZE;
+    }
 
 
-my $inputIds = new EFI::Sequence::Collection();
-my $outputIds = new EFI::Sequence::Collection();
-
-$inputIds->load($metaFileIn);
-my $accessions = $inputIds->getSequenceIds();
-my $metaAttrs = $inputIds->getFields();
+    $annoSpec = readAnnoSpec($annoSpecFile);
 
 
-my $unirefVersion = "";
-my $clusterField = "";
-my $clusterSizeField = "";
-if (grep { $_ eq FIELD_UNIREF90_IDS } @{ $metaAttrs }) {
-    $unirefVersion = SEQ_UNIREF90;
-    $clusterField = FIELD_UNIREF90_IDS;
-    $clusterSizeField = FIELD_UNIREF90_CLUSTER_SIZE;
-} elsif (grep { $_ eq FIELD_UNIREF50_IDS } @{ $metaAttrs }) {
-    $unirefVersion = SEQ_UNIREF50;
-    $clusterField = FIELD_UNIREF50_IDS;
-    $clusterSizeField = FIELD_UNIREF50_CLUSTER_SIZE;
-}
-
-
-my $annoSpec = readAnnoSpec($annoSpecFile);
-
-
-
-
-my %unirefIds;
-my %unirefClusterIdSeqLen;
-foreach my $accession (sort @$accessions){
-    if (is_unknown_sequence($accession)) {
-        my $data = formatAnnoData($accession, [], [], {}, {});
-        my $attributes = $inputIds->getSequence($accession)->getAllAttributes();
-        foreach my $attr (keys %$attributes) {
-            $data->{$attr} = $attributes->{$attr};
+    my %unirefIds;
+    my %unirefClusterIdSeqLen;
+    foreach my $accession (sort @$accessions){
+        if (is_unknown_sequence($accession)) {
+            my $data = formatAnnoData($accession, [], [], {}, {});
+            my $attributes = $inputIds->getSequence($accession)->getAllAttributes();
+            foreach my $attr (keys %$attributes) {
+                $data->{$attr} = $attributes->{$attr};
+            }
+            if ($clusterSizeField and not exists $data->{&FIELD_UNIREF_CLUSTER_ID_SEQ_LEN_KEY}) {
+                $data->{&FIELD_UNIREF_CLUSTER_ID_SEQ_LEN_KEY} = $unirefClusterIdSeqLen{$accession} ? $unirefClusterIdSeqLen{$accession} : $attributes->{&FIELD_SEQ_LEN_KEY};
+            }
+            $outputIds->addSequence($accession, $data);
+            next;
         }
-        if ($clusterSizeField and not exists $data->{&FIELD_UNIREF_CLUSTER_ID_SEQ_LEN_KEY}) {
-            $data->{&FIELD_UNIREF_CLUSTER_ID_SEQ_LEN_KEY} = $unirefClusterIdSeqLen{$accession} ? $unirefClusterIdSeqLen{$accession} : $attributes->{&FIELD_SEQ_LEN_KEY};
+
+        my $accessionSql = $anno->build_query_string($accession);
+
+        # If we are using UniRef, get the attributes for all of the IDs in the UniRef cluster
+        my @unirefSql;
+        if ($unirefVersion) {
+            @unirefSql = getUnirefQuerySql($accession);
         }
+
+        # There will be at least one SQL statement, for the accession, and there may be additional
+        # SQL queries for IDs in the UniRef cluster, if the input is UniRef
+        my @rows;
+        foreach my $sql ($accessionSql, @unirefSql) {
+            # %unirefIds and %unirefClusterIdSeqLen are updated in queryDatabase
+            my @queryRows = queryDatabase($accession, $sql, \%unirefIds, \%unirefClusterIdSeqLen);
+            push @rows, @queryRows;
+        }
+
+        # Get any associated RefSeq or other IDs that are mapped to the UniProt ID
+        my @ncbiIds = getNcbiIds($accession);
+
+        # Get a data structure that is used to save to metadata file
+        my $data = formatAnnoData($accession, \@rows, \@ncbiIds, \%unirefIds, \%unirefClusterIdSeqLen);
+
         $outputIds->addSequence($accession, $data);
-        next;
     }
 
-    my $accessionSql = $anno->build_query_string($accession);
 
-    # If we are using UniRef, get the attributes for all of the IDs in the UniRef cluster
-    my @unirefSql;
-    if ($unirefVersion) {
-        @unirefSql = getUnirefQuerySql($accession);
-    }
-
-    # There will be at least one SQL statement, for the accession, and there may be additional
-    # SQL queries for IDs in the UniRef cluster, if the input is UniRef
-    my @rows;
-    foreach my $sql ($accessionSql, @unirefSql) {
-        # %unirefIds and %unirefClusterIdSeqLen are updated in queryDatabase
-        my @queryRows = queryDatabase($accession, $sql, \%unirefIds, \%unirefClusterIdSeqLen);
-        push @rows, @queryRows;
-    }
-
-    # Get any associated RefSeq or other IDs that are mapped to the UniProt ID
-    my @ncbiIds = getNcbiIds($accession);
-
-    # Get a data structure that is used to save to metadata file
-    my $data = formatAnnoData($accession, \@rows, \@ncbiIds, \%unirefIds, \%unirefClusterIdSeqLen);
-
-    $outputIds->addSequence($accession, $data);
-}
+    $outputIds->save($annoOut);
 
 
-$outputIds->save($annoOut);
-
-
-$dbh->disconnect();
+    $dbh->disconnect();
+});
 
 
 

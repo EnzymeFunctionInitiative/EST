@@ -2,6 +2,12 @@
 
 package EFI::Util::FileHandle;
 
+use strict;
+use warnings;
+
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_CANTCREAT);
+
 sub new {
     my ($class, %args) = @_;
 
@@ -25,7 +31,13 @@ sub open {
     if (defined $self->{"dryrun"} and $self->{"dryrun"}) {
         $fh = *STDOUT;
     } else {
-        open($fh, $openString);
+        if (not open($fh, $openString)) {
+            my $code = (defined $openString && $openString =~ /^\s*>/) ? EX_CANTCREAT : EX_NOINPUT;
+            EFI::Exception->throw(
+                code    => $code,
+                message => "Unable to open '$openString': $!",
+            );
+        }
     }
 
     return $fh;

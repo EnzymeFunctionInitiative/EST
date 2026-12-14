@@ -8,6 +8,16 @@ use Time::HiRes qw(time);
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Database;
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(
+    EX_OK
+    EX_USAGE
+    EX_TEMPFAIL
+    EX_CONFIG
+    EX_EFI_FASTA_SINGLE_SEQ
+    EX_EFI_BLAST_NO_HITS
+    EX_EFI_EMPTY_SOURCE
+);
 use EFI::Import::Config::Source;
 use EFI::Import::Logger;
 use EFI::Import::Source::Family qw(FAMILY_SOURCE_NAME);
@@ -16,90 +26,134 @@ use EFI::Import::Statistics;
 use EFI::Sequence::Collection;
 
 
-my $logger = new EFI::Import::Logger();
+run_cli(sub {
+    my $logger = new EFI::Import::Logger();
 
-my $optionParser = new EFI::Import::Config::Source();
-my ($status, $help) = $optionParser->validateOptions();
+    my $optionParser = new EFI::Import::Config::Source();
+    my ($status, $help) = $optionParser->validateOptions();
 
-if ($help) {
-    print "$help\n";
-    exit(not $status); # if error, status is 0, so exit non zero to indicate to shell that there was a problem
-}
-
-my $opts = $optionParser->getOptions();
-
-
-my $efiDbName = $opts->{efi_db};
-my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $efiDbName);
-my $dbh = $efiDb->getHandle();
-if (not $dbh) {
-    $logger->error("Error connecting to database: " . $efiDb->getError());
-    die "\n";
-}
-
-
-my $sources = new EFI::Import::Sources(config => $opts, efi_dbh => $dbh);
-
-
-# Access the primary source type (e.g. FASTA, Accession, BLAST, Family)
-my $source = $sources->createSource($opts->{mode});
-if (not $source) {
-    $logger->error($sources->getErrors());
-    die "\n";
-}
-$logger->message("Using " . $source->getType() . " as primary source");
-
-
-# Retrieve only the IDs from the input sequence family or file
-$logger->message("Retrieving accession IDs from source $efiDbName");
-
-# Create an empty collection that will be populated
-my $seqData = new EFI::Sequence::Collection();
-
-my $_start = time();
-
-# Populate the sequence collection from the source
-my $numLoaded = $source->loadFromSource($seqData);
-if (not $numLoaded) {
-    my @errors = $source->getErrors();
-    if (not @errors) {
-        push @errors, "No sequences found with input parameter set";
+    if ($help) {
+        if ($status) {
+            print "$help\n";
+            exit(EX_OK);
+        }
+        print STDERR "$help\n";
+        exit(EX_USAGE);
     }
-    $logger->error(@errors);
-    die "\n";
-}
+
+    my $opts = $optionParser->getOptions();
 
 
-my $stats = new EFI::Import::Statistics();
-
-$source->addStats($stats);
-
-
-if ($source->hasUnmatchedIds()) {
-    $source->saveUnmatchedIds($opts->{unmatched_ids});
-}
-
-
-# If the family argument is present and the primary source is not family, then we add the families
-# to the data set
-if ($opts->{family} and $opts->{mode} ne FAMILY_SOURCE_NAME) {
-    my $familySource = $sources->createSource(FAMILY_SOURCE_NAME);
-    my $numFamLoaded = $familySource->loadFromSource($seqData);
-    $familySource->addStats($stats);
-}
-
-my @allIds = $seqData->getSequenceIds();
-my $numIds = scalar @allIds;
-$stats->addValue("num_ids", $numIds);  # The total collection of IDs from all sources
+    my $efiDbName = $opts->{efi_db};
+    my $efiDb = new EFI::Database(config => $opts->{efi_config_file}, db_name => $efiDbName);
+    my $dbh = $efiDb->getHandle();
+    if (not $dbh) {
+        my $dbErr = $efiDb->getError() // "Unknown database error";
+        EFI::Exception->throw(
+            code    => EX_TEMPFAIL,
+            message => "Error connecting to database '$efiDbName': $dbErr",
+        );
+    }
 
 
-my $_elapsed = int((time() - $_start) * 1000);
-$logger->message("Found $numIds UniProt sequence IDs in $_elapsed ms");
+    my $sources = new EFI::Import::Sources(config => $opts, efi_dbh => $dbh);
 
 
-$seqData->save($opts->{source_meta_file}, $opts->{source_ids_file});
+    # Access the primary source type (e.g. FASTA, Accession, BLAST, Family)
+    my $source = $sources->createSource($opts->{mode});
+    if (not $source) {
+        my $errMsg = join("; ", $sources->getErrors()) || "Invalid import source '$opts->{mode}'";
+        EFI::Exception->throw(
+            code    => EX_CONFIG,
+            message => $errMsg,
+        );
+    }
+    $logger->message("Using " . $source->getType() . " as primary source");
 
-$stats->save($opts->{output_stats_file});
+
+    # Retrieve only the IDs from the input sequence family or file
+    $logger->message("Retrieving accession IDs from source $efiDbName");
+
+    # Create an empty collection that will be populated
+    my $seqData = new EFI::Sequence::Collection();
+
+    my $_start = time();
+
+    # Populate the sequence collection from the source
+    my $numLoaded = $source->loadFromSource($seqData);
+    if (not $numLoaded) {
+        my @errors = $source->getErrors();
+        if (not @errors) {
+            push @errors, "No sequences found with input parameter set";
+        }
+        my $code = EX_EFI_EMPTY_SOURCE;
+        if ($opts->{mode} eq "fasta" && ($opts->{min_sequences} // 0) >= 2 && !$opts->{family}) {
+            $code = EX_EFI_FASTA_SINGLE_SEQ;
+        } elsif ($opts->{mode} eq "blast") {
+            $code = EX_EFI_BLAST_NO_HITS;
+        }
+        EFI::Exception->throw(
+            code    => $code,
+            message => join("; ", @errors),
+        );
+    }
+
+
+    my $stats = new EFI::Import::Statistics();
+
+    $source->addStats($stats);
+
+
+    if ($source->hasUnmatchedIds()) {
+        $source->saveUnmatchedIds($opts->{unmatched_ids});
+    }
+
+
+    # If the family argument is present and the primary source is not family, then we add the families
+    # to the data set
+    if ($opts->{family} and $opts->{mode} ne FAMILY_SOURCE_NAME) {
+        my $familySource = $sources->createSource(FAMILY_SOURCE_NAME);
+        if (not $familySource) {
+            EFI::Exception->throw(
+                code    => EX_CONFIG,
+                message => join("; ", $sources->getErrors()) || "Unable to initialize family source",
+            );
+        }
+        my $numFamLoaded = $familySource->loadFromSource($seqData);
+        $familySource->addStats($stats);
+    }
+
+    my @allIds = $seqData->getSequenceIds();
+    my $numIds = scalar @allIds;
+    $stats->addValue("num_ids", $numIds);  # The total collection of IDs from all sources
+
+    my $minSeqs = $opts->{min_sequences} // 0;
+    if ($minSeqs > 0 && $numIds < $minSeqs) {
+        if ($opts->{mode} eq "fasta" && $minSeqs >= 2) {
+            my $msg = $numIds == 1
+                ? "Your FASTA file contains only 1 distinct sequence. Option C (FASTA) requires at least 2 protein sequences to build a Sequence Similarity Network. To generate an SSN from a single sequence, please use Option A (Sequence BLAST)."
+                : "Your FASTA file contains $numIds distinct sequences; at least $minSeqs are required.";
+            EFI::Exception->throw(
+                code         => EX_EFI_FASTA_SINGLE_SEQ,
+                message      => $msg,
+                user_message => $msg,
+            );
+        }
+        EFI::Exception->throw(
+            code    => EX_EFI_EMPTY_SOURCE,
+            message => "Only $numIds distinct sequence(s) were retrieved from input source '$opts->{mode}'; at least $minSeqs are required.",
+        );
+    }
+
+
+    my $_elapsed = int((time() - $_start) * 1000);
+    $logger->message("Found $numIds UniProt sequence IDs in $_elapsed ms");
+
+
+    $seqData->save($opts->{source_meta_file}, $opts->{source_ids_file});
+
+    $stats->save($opts->{output_stats_file});
+});
 
 
 

@@ -11,17 +11,37 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../../"; # Import libs
 use parent qw(EFI::Import::Filter);
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_EFI_INVALID_FILTER_SPEC);
 use EFI::Sequence::Type qw(is_unknown_sequence);
+
+my %ALLOWED_TAX_FIELDS = map { $_ => 1 } qw(
+    domain
+    kingdom
+    phylum
+    class
+    tax_order
+    taxorder
+    family
+    genus
+    species
+);
 
 
 sub new {
     my $class = shift;
     my %args = @_;
 
-    die "Require either a predefined filter name or a user-defined filter" if (not $args{predef_filter} and not $args{filter_file});
+    if (not $args{predef_filter} and not $args{filter_file}) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Require either a predefined filter name or a user-defined filter file",
+        );
+    }
 
     my $self = $class->SUPER::new(%args);
     $self->{filter_sql} = {};
+    $self->{filter_binds} = {};
 
     if ($args{predef_filter_file} and -f $args{predef_filter_file}) {
         $self->loadPredefinedFilters($args{predef_filter_file});
@@ -30,12 +50,27 @@ sub new {
     if ($args{predef_filter}) {
         if ($self->{filter_sql}->{$args{predef_filter}}) {
             $self->{filter_clause} = $self->{filter_sql}->{$args{predef_filter}};
+            $self->{filter_params} = $self->{filter_binds}->{$args{predef_filter}} || [];
+        } else {
+            my @avail = sort keys %{ $self->{filter_sql} };
+            my $availStr = @avail ? " Available predefined filters: " . join(", ", @avail) . "." : "";
+            EFI::Exception->throw(
+                code    => EX_EFI_INVALID_FILTER_SPEC,
+                message => "Unknown predefined taxonomy filter '$args{predef_filter}'.$availStr",
+            );
         }
     } else {
-        $self->{filter_clause} = $self->parseFilter($args{filter_file});
+        my ($clause, $params) = $self->parseFilter($args{filter_file});
+        $self->{filter_clause} = $clause;
+        $self->{filter_params} = $params;
     }
 
-    die "Unable to apply taxonomy filter because no filter was detected" if not $self->{filter_clause};
+    if (not $self->{filter_clause}) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Unable to apply taxonomy filter because no valid filter conditions were detected",
+        );
+    }
 
     return $self;
 }
@@ -48,7 +83,7 @@ sub applyFilter {
     my @ids = $seqs->getAllSequenceIds();
     @ids = grep { not is_unknown_sequence($_) } @ids;
     my $sql = "SELECT accession FROM annotations LEFT JOIN taxonomy ON annotations.taxonomy_id = taxonomy.taxonomy_id WHERE accession IN (<IDS>) AND ($self->{filter_clause})";
-    my $matched = $self->getMatchedSequences(\@ids, $sql);
+    my $matched = $self->getMatchedSequences(\@ids, $sql, $self->{filter_params});
 
     my $numRemoved = 0;
     foreach my $id (@ids) {
@@ -56,6 +91,7 @@ sub applyFilter {
     }
 
     $self->{stats}->addValue("num_filter_taxonomy", $numRemoved);
+    return $numRemoved;
 }
 
 
@@ -65,12 +101,17 @@ sub parseFilter {
 
     my $filterString = $self->readFile($filterFile);
 
-    my $json = decode_json($filterString);
-    die "Invalid JSON filter string" if not $json or not ref $json eq "HASH";
+    my $json = eval { decode_json($filterString) };
+    if ($@ || not $json || ref($json) ne "HASH") {
+        my $err = $@ ? ": $@" : "";
+        chomp $err;
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Invalid JSON taxonomy filter in '$filterFile'$err",
+        );
+    }
 
-    my $whereClause = $self->parseFilterJson($json);
-
-    return $whereClause;
+    return $self->parseFilterJson($json);
 }
 
 
@@ -80,12 +121,20 @@ sub loadPredefinedFilters {
 
     my $fileContents = $self->readFile($file);
 
-    my $json = decode_json($fileContents);
-    die "Invalid JSON predefined filter string" if not $json;
+    my $json = eval { decode_json($fileContents) };
+    if ($@ || not $json || ref($json) ne "ARRAY") {
+        my $err = $@ ? ": $@" : "";
+        chomp $err;
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Invalid JSON predefined taxonomy filter file '$file'$err",
+        );
+    }
 
     foreach my $filter (@$json) {
-        my $whereClause = $self->parseFilterJson($filter);
+        my ($whereClause, $bindParams) = $self->parseFilterJson($filter);
         $self->{filter_sql}->{$filter->{name}} = $whereClause;
+        $self->{filter_binds}->{$filter->{name}} = $bindParams;
     }
 }
 
@@ -95,7 +144,10 @@ sub readFile {
     my $file = shift;
 
     my $fileContents = "";
-    open my $fh, "<", $file or die "Unable to read predefined taxonomy filter file '$file': $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read taxonomy filter file '$file': $!",
+    );
     while (my $line = <$fh>) {
         $fileContents .= $line;
     }
@@ -105,21 +157,71 @@ sub readFile {
 }
 
 
+sub _parseBool {
+    my ($val, $default) = @_;
+    return $default unless defined $val;
+    if (JSON::is_bool($val)) {
+        return $val ? 1 : 0;
+    }
+    my $lc = lc("$val");
+    return 1 if $lc eq "true"  || $lc eq "1";
+    return 0 if $lc eq "false" || $lc eq "0" || $lc eq "";
+    EFI::Exception->throw(
+        code    => EX_EFI_INVALID_FILTER_SPEC,
+        message => "Invalid boolean value '$val' in taxonomy filter specification",
+    );
+}
+
+
 sub parseFilterJson {
     my $self = shift;
     my $filter = shift;
 
-    my @conditions;
-    foreach my $cond (@{ $filter->{conditions} }) {
-        my $negate = (exists $cond->{negate} and $cond->{negate} eq "true");
-        my $useLike = (exists $cond->{exact} and $cond->{exact} eq "false");
-        my $compOp = $useLike ? ($negate ? "NOT LIKE" : "LIKE") : ($negate ? "!=" : "=");
-        push @conditions, "$cond->{field} $compOp '$cond->{value}'";
+    if (ref($filter) ne "HASH" || ref($filter->{conditions}) ne "ARRAY" || !@{ $filter->{conditions} }) {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Taxonomy filter must be a JSON object with a non-empty 'conditions' array",
+        );
     }
-    my $condOp = (exists $filter->{operator} and $filter->{operator} eq "AND") ? " AND " : " OR ";
+
+    my @conditions;
+    my @bindParams;
+    foreach my $cond (@{ $filter->{conditions} }) {
+        if (ref($cond) ne "HASH" || !defined $cond->{field} || !defined $cond->{value}) {
+            EFI::Exception->throw(
+                code    => EX_EFI_INVALID_FILTER_SPEC,
+                message => "Each taxonomy filter condition must specify 'field' and 'value'",
+            );
+        }
+
+        my $field = lc($cond->{field});
+        if (!exists $ALLOWED_TAX_FIELDS{$field}) {
+            EFI::Exception->throw(
+                code    => EX_EFI_INVALID_FILTER_SPEC,
+                message => "Unsupported taxonomy filter column '$cond->{field}'. Allowed columns: " . join(", ", sort keys %ALLOWED_TAX_FIELDS),
+            );
+        }
+
+        my $negate = exists $cond->{negate} ? _parseBool($cond->{negate}, 0) : 0;
+        my $exact  = exists $cond->{exact}  ? _parseBool($cond->{exact},  1) : 1;
+        my $useLike = !$exact;
+        my $compOp = $useLike ? ($negate ? "NOT LIKE" : "LIKE") : ($negate ? "!=" : "=");
+
+        push @conditions, "$field $compOp ?";
+        push @bindParams, $cond->{value};
+    }
+
+    my $op = exists $filter->{operator} ? uc($filter->{operator}) : "OR";
+    if ($op ne "AND" && $op ne "OR") {
+        EFI::Exception->throw(
+            code    => EX_EFI_INVALID_FILTER_SPEC,
+            message => "Unsupported taxonomy filter logical operator '$filter->{operator}' (expected 'AND' or 'OR')",
+        );
+    }
+    my $condOp = $op eq "AND" ? " AND " : " OR ";
     my $whereClause = join($condOp, @conditions);
 
-    return $whereClause;
+    return ($whereClause, \@bindParams);
 }
 
 

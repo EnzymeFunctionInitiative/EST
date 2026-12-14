@@ -1,68 +1,81 @@
 #!/usr/bin/env perl
 
 use strict;
+use warnings;
 
 use FindBin;
 use Getopt::Long;
 use List::MoreUtils qw(uniq);
 
+use lib "$FindBin::Bin/../lib";
 
-my ($inputFile, $clanFile); 
-
-GetOptions(
-    "fam=s"         => \$inputFile,
-    "clans=s"       => \$clanFile,
-);
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_USAGE EX_NOINPUT);
 
 
-my %clanData;
-my %famToClan;
+run_cli(sub {
+    my ($inputFile, $clanFile);
 
-open CLANS, $clanFile or die "Unable to open $clanFile: $!";
+    my $ok = GetOptions(
+        "fam=s"   => \$inputFile,
+        "clans=s" => \$clanFile,
+    );
+    if (!$ok || !$inputFile || !$clanFile) {
+        EFI::Exception->throw(
+            code    => EX_USAGE,
+            message => "Usage: quick_clan_count.pl --fam <FILE> --clans <FILE>",
+        );
+    }
 
-while (<CLANS>) {
-    chomp;
-    my ($fam, $clan, @stuff) = split /\t/;
-    next if not $clan;
+    my %clanData;
+    my %famToClan;
 
-    $clanData{$clan} = {fams => [], ids => [], ur50 => [], ur90 => []} if not exists $clanData{$clan};
-    push @{$clanData{$clan}->{fams}}, $fam;
-    $famToClan{$fam} = $clan;
-}
+    open my $clansFh, "<", $clanFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open '$clanFile': $!",
+    );
 
-close CLANS;
+    while (<$clansFh>) {
+        chomp;
+        my ($fam, $clan, @stuff) = split /\t/;
+        next if not $clan;
 
+        $clanData{$clan} = {fams => [], ids => [], ur50 => [], ur90 => []} if not exists $clanData{$clan};
+        push @{$clanData{$clan}->{fams}}, $fam;
+        $famToClan{$fam} = $clan;
+    }
 
+    close $clansFh;
 
+    open my $famFh, "<", $inputFile or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to open '$inputFile': $!",
+    );
 
+    while (<$famFh>) {
+        chomp;
+        my ($fam, $acc, $s, $e, $ur50, $ur90) = split /\t/;
 
-open FAM, $inputFile or die "Unable to open $inputFile: $!";
+        next if not exists $famToClan{$fam};
 
-while (<FAM>) {
-    chomp;
-    my ($fam, $acc, $s, $e, $ur50, $ur90) = split /\t/;
+        my $clan = $famToClan{$fam};
 
-    next if not exists $famToClan{$fam};
+        push @{ $clanData{$clan}->{ids} }, $acc;
+        push @{ $clanData{$clan}->{ur50} }, $ur50;
+        push @{ $clanData{$clan}->{ur90} }, $ur90;
+    }
 
-    my $clan = $famToClan{$fam};
-    
-    push @{ $clanData{$clan}->{ids} }, $acc;
-    push @{ $clanData{$clan}->{ur50} }, $ur50;
-    push @{ $clanData{$clan}->{ur90} }, $ur90;
-}
+    close $famFh;
 
-close FAM;
-
-
-
-foreach my $clan (sort keys %clanData) {
-    my @allIds = @{ $clanData{$clan}->{ids} };
-    my @ids = uniq @allIds;
-    my @ur50 = uniq @{ $clanData{$clan}->{ur50} };
-    my @ur90 = uniq @{ $clanData{$clan}->{ur90} };
-    my @fams = @{ $clanData{$clan}->{fams} };
-    print join("\t", $clan, scalar(@fams), scalar(@allIds), scalar(@ids), scalar(@ur50), scalar(@ur90)), "\n";
-}
+    foreach my $clan (sort keys %clanData) {
+        my @allIds = @{ $clanData{$clan}->{ids} };
+        my @ids = uniq @allIds;
+        my @ur50 = uniq @{ $clanData{$clan}->{ur50} };
+        my @ur90 = uniq @{ $clanData{$clan}->{ur90} };
+        my @fams = @{ $clanData{$clan}->{fams} };
+        print join("\t", $clan, scalar(@fams), scalar(@allIds), scalar(@ids), scalar(@ur50), scalar(@ur90)), "\n";
+    }
+});
 
 
 

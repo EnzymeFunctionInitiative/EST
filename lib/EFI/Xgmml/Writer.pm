@@ -8,13 +8,16 @@ use Fcntl qw(:flock);
 use IO::File;
 use XML::Writer;
 
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE EX_CANTCREAT);
+
 use constant DEFAULT_XMLNS => "http://www.cs.rpi.edu/XGMML";
 
 
 sub new {
     my ($class, %args) = @_;
 
-    die "Require output file" if not $args{output_file};
+    EFI::Exception->throw(code => EX_SOFTWARE, message => "Require output file") if not $args{output_file};
 
     my $self = {};
     bless($self, $class);
@@ -31,7 +34,10 @@ sub new {
 sub open {
     my $self = shift;
 
-    my $fh = new IO::File(">$self->{output_file}") or die "Unable to write to output SSN file '$self->{output_file}': $!";
+    my $fh = new IO::File(">$self->{output_file}") or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to output SSN file '$self->{output_file}': $!",
+    );
     $fh->autoflush(0); # Enable buffering
 
     eval {

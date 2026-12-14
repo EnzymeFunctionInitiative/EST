@@ -34,7 +34,7 @@ process count_fasta {
     script:
 
     """
-    COUNT=\$(grep -c "^>" ${fasta})
+    COUNT=\$(grep -c "^>" "${fasta}" || true)
     """
 }
 

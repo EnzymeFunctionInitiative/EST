@@ -9,6 +9,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../../"; # Database libs
 
 use EFI::Database::Schema qw(NUM_MULTIVALUE);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_SOFTWARE);
 
 
 sub new {
@@ -17,7 +19,10 @@ sub new {
 
     my $self = { num_sql_aggregate => NUM_MULTIVALUE };
     bless $self, $class;
-    $self->{dbh} = $args{dbh} || die "Require dbh (DBI database handle) argument";
+    $self->{dbh} = $args{dbh} || EFI::Exception->throw(
+        code    => EX_SOFTWARE,
+        message => "Require dbh (DBI database handle) argument",
+    );
 
     return $self;
 }
@@ -29,16 +34,17 @@ sub batchRetrieveIds {
     my $sqlPattern = shift;
     my $idCol = shift;
     my $allowMultipleId = shift || 0;
+    my $bindParams = shift || [];
 
     my %matched;
 
     my @spliceIds = @$ids;
     while (@spliceIds) {
         my @batch = splice(@spliceIds, 0, $self->{num_sql_aggregate});
-        my $batch = join(",", map { "'$_'" } @batch);
+        my $batch = join(",", map { $self->{dbh}->quote($_) } @batch);
         my $sql = $sqlPattern =~ s/<IDS>/$batch/gr;
         my $sth = $self->{dbh}->prepare($sql);
-        $sth->execute();
+        $sth->execute(@$bindParams);
         while (my $row = $sth->fetchrow_hashref()) {
             if ($allowMultipleId) {
                 push @{ $matched{$row->{$idCol}} }, $row;

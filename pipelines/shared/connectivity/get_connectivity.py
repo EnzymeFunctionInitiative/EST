@@ -1,12 +1,24 @@
 import argparse
 import collections
-import matplotlib as mpl
-import matplotlib.pyplot as plt
 import os
-from pyEFI.nb_conn_colormap import get_nb_conn_colormap
 import re
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+_PYEFI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib", "pyEFI"))
+if os.path.isdir(_PYEFI_DIR) and _PYEFI_DIR not in sys.path:
+    sys.path.insert(0, _PYEFI_DIR)
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+from pyEFI.exit_codes import (
+    EFICantCreatError,
+    EFIIOError,
+    EFINoInputError,
+    EFIUsageError,
+    run_cli,
+)
+from pyEFI.nb_conn_colormap import get_nb_conn_colormap
 
 def get_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Calculate Neighborhood Connectivity and map to colors.")
@@ -21,7 +33,14 @@ def get_args() -> argparse.Namespace:
 
     # File validation
     if not args.input_blast and not args.input_xgmml:
-        sys.exit("Error: Need --input-blast blast file OR --input-xgmml xgmml")
+        raise EFIUsageError("Need --input-blast blast file OR --input-xgmml xgmml")
+
+    if args.input_blast and not os.path.isfile(args.input_blast):
+        raise EFINoInputError(f"Input BLAST file '{args.input_blast}' does not exist")
+    if args.input_xgmml and not os.path.isfile(args.input_xgmml):
+        raise EFINoInputError(f"Input XGMML file '{args.input_xgmml}' does not exist")
+    if args.cdhit and not os.path.isfile(args.cdhit):
+        raise EFINoInputError(f"CD-HIT cluster file '{args.cdhit}' does not exist")
 
     return args
 
@@ -44,12 +63,15 @@ def get_cdhit_clusters(file_path: str) -> Set[str]:
     # Capture sequence ID for representative sequence
     id_pattern = re.compile(r'>([^\s\.]+)\.\.\.\s+\*')
 
-    with open(file_path, 'r') as fh:
-        for line in fh:
-            if line.rstrip().endswith('*'):
-                id_match = id_pattern.search(line)
-                if id_match:
-                    filter_ids.add(id_match.group(1))
+    try:
+        with open(file_path, 'r') as fh:
+            for line in fh:
+                if line.rstrip().endswith('*'):
+                    id_match = id_pattern.search(line)
+                    if id_match:
+                        filter_ids.add(id_match.group(1))
+    except OSError as e:
+        raise EFIIOError(f"Unable to read CD-HIT cluster file '{file_path}': {e}") from e
 
     return filter_ids
 
@@ -125,7 +147,9 @@ def parse_input(args: argparse.Namespace) -> Dict[str, List[str]]:
     filter_ids = set()
     use_cdhit = False
 
-    if args.cdhit and os.path.isfile(args.cdhit):
+    if args.cdhit:
+        if not os.path.isfile(args.cdhit):
+            raise EFINoInputError(f"CD-HIT cluster file '{args.cdhit}' does not exist")
         filter_ids = get_cdhit_clusters(args.cdhit)
         use_cdhit = True
 
@@ -142,13 +166,16 @@ def parse_input(args: argparse.Namespace) -> Dict[str, List[str]]:
         parse_fn = parse_xgmml_line
 
     # Build the graph
-    with open(in_file, 'r') as f:
-        for line in f:
-            source, target = parse_fn(line)
-            if not source:
-                continue
-            neighbors[source].append(target)
-            neighbors[target].append(source)
+    try:
+        with open(in_file, 'r') as f:
+            for line in f:
+                source, target = parse_fn(line)
+                if not source:
+                    continue
+                neighbors[source].append(target)
+                neighbors[target].append(source)
+    except OSError as e:
+        raise EFIIOError(f"Unable to read input file '{in_file}': {e}") from e
 
     # Ensure all CD-HIT cluster reps are present (even those with a degree of 0)
     if use_cdhit:
@@ -219,7 +246,10 @@ def save_table(args: argparse.Namespace, min_nc: float, max_nc: float, NC: Dict[
     # Initialize Matplotlib color mapping setup
     if args.matplotlib_colormap:
         # Use matplotlib standard
-        cmap = plt.get_cmap(args.matplotlib_colormap)
+        try:
+            cmap = plt.get_cmap(args.matplotlib_colormap)
+        except ValueError as e:
+            raise EFIUsageError(f"Invalid matplotlib colormap '{args.matplotlib_colormap}': {e}") from e
     else:
         # Use custom EFI
         cmap = get_nb_conn_colormap()
@@ -232,17 +262,26 @@ def save_table(args: argparse.Namespace, min_nc: float, max_nc: float, NC: Dict[
         NC[nid]['color'] = mpl.colors.to_hex(cmap(norm(val))).upper()
 
     # Write output map
-    with open(args.output_map, 'w') as f:
-        # Save a header line containing min and max
-        if args.include_meta:
-            f.write(f"_META\tmin\t{min_nc}\tmax\t{max_nc}\n")
+    try:
+        with open(args.output_map, 'w') as f:
+            # Save a header line containing min and max
+            if args.include_meta:
+                f.write(f"_META\tmin\t{min_nc}\tmax\t{max_nc}\n")
 
-        f.write("ID\tNC\tCOLOR\n")
-        for nid in sorted(NC.keys()):
-            f.write(f"{nid}\t{NC[nid]['nc']:.2f}\t{NC[nid]['color']}\n")
+            f.write("ID\tNC\tCOLOR\n")
+            for nid in sorted(NC.keys()):
+                f.write(f"{nid}\t{NC[nid]['nc']:.2f}\t{NC[nid]['color']}\n")
+    except OSError as e:
+        raise EFICantCreatError(f"Unable to write connectivity map '{args.output_map}': {e}") from e
 
-if __name__ == "__main__":
+
+@run_cli
+def main():
     args = get_args()
     neighbors = parse_input(args)
     min_nc, max_nc, NC = compute_connectivity(neighbors)
     save_table(args, min_nc, max_nc, NC)
+
+
+if __name__ == "__main__":
+    main()

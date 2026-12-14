@@ -8,25 +8,27 @@ use Getopt::Long;
 
 use lib "$FindBin::Bin/../../lib";
 
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT);
 use EFI::Options;
 use EFI::Sequence::Collection;
 use EFI::Sequence::Type qw(get_sequence_version);
 use EFI::SSN::Util::ID qw(save_cluster_map_file);
 
 
-my $opts = validateAndProcessOptions();
+run_cli(sub {
+    my $opts = validateAndProcessOptions();
 
 
-my $seqData = new EFI::Sequence::Collection();
-$seqData->load($opts->{source_meta_file}, $opts->{source_ids_file}, sequence_version => $opts->{sequence_version});
+    my $seqData = new EFI::Sequence::Collection();
+    $seqData->load($opts->{source_meta_file}, $opts->{source_ids_file}, sequence_version => $opts->{sequence_version});
 
 
-# UniRef IDs get expanded to UniProt here; the UniRef is accounted for in a later process
-my @uniprotIds = $seqData->getAllSequenceIds();
+    # UniRef IDs get expanded to UniProt here; the UniRef is accounted for in a later process
+    my @uniprotIds = $seqData->getAllSequenceIds();
 
-save_cluster_map_file({ 1 => \@uniprotIds }, $opts->{cluster_id_mapping});
-
-
+    save_cluster_map_file({ 1 => \@uniprotIds }, $opts->{cluster_id_mapping});
+});
 
 
 sub validateAndProcessOptions {
@@ -38,8 +40,12 @@ sub validateAndProcessOptions {
     $optParser->addOption("source-meta-file=s", 1, "path to the input file containing the source data to filter", OPT_FILE);
 
     if (not $optParser->parseOptions() or $optParser->wantHelp()) {
-        print $optParser->printHelp();
-        exit(not $optParser->wantHelp());
+        if ($optParser->wantHelp()) {
+            print $optParser->printHelp();
+            exit(EX_OK);
+        }
+        print STDERR $optParser->printHelp();
+        exit(EX_USAGE);
     }
 
     my $opts = $optParser->getOptions();
@@ -52,8 +58,8 @@ sub validateAndProcessOptions {
     push @errors, "Error: invalid --source-ids-file path '$opts->{source_ids_file}'" if not -f $opts->{source_ids_file};
 
     if (@errors) {
-        my $help = $optParser->printHelp(\@errors);
-        exit(-1);
+        print STDERR $optParser->printHelp(\@errors);
+        exit(EX_NOINPUT);
     }
 
     return $opts;

@@ -10,76 +10,76 @@ use FindBin;
 use lib "$FindBin::Bin/../../../lib";
 
 use EFI::Annotations::Fields qw(:source);
+use EFI::Exception qw(run_cli);
+use EFI::ExitCodes qw(EX_OK EX_USAGE EX_NOINPUT EX_CANTCREAT);
 use EFI::Import::Config::FastaImport;
 use EFI::Import::Logger;
 use EFI::Sequence::Collection;
 
 
+run_cli(sub {
+    my $logger = new EFI::Import::Logger();
 
+    my $optionParser = new EFI::Import::Config::FastaImport();
+    my ($status, $help) = $optionParser->validateOptions();
 
-my $logger = new EFI::Import::Logger();
-
-my $optionParser = new EFI::Import::Config::FastaImport();
-my ($status, $help) = $optionParser->validateOptions();
-
-if ($help) {
-    print "$help\n";
-    exit(not $status); # if error, status is 0, so exit non zero to indicate to shell that there was a problem
-}
-
-my $config = $optionParser->getOptions();
-
-
-
-
-# A mapping of line number in the original input FASTA file to sequence ID
-my $lineMapping = loadMappingFile($config->{sequence_mapping_file});
-
-# All IDs come in the sequence ID list and metadata file, both those sourced from the FASTA file
-# and those IDs added by family addition
-my $seqCollection = new EFI::Sequence::Collection();
-$seqCollection->load($config->{sequence_meta_file});
-my @seqIds = $seqCollection->getSequenceIds();
-
-# filteredSeqIds is used to exclude any IDs/sequences in the FASTA file that were excluded due to
-# filtering in a prior step.
-my %filteredSeqIds = map { $_ => 1 } @seqIds;
-
-
-open my $in, "<", $config->{uploaded_fasta} or die "Unable to read input fasta file $config->{uploaded_fasta}: $!";
-open my $out, ">", $config->{output_sequence_file} or die "Unable to write to output fasta file $config->{output_sequence_file}: $!";
-
-my $lineNum = 0;
-my $isValidSeq = 0;
-while (my $line = <$in>) {
-    if ($line =~ m/^>/) {
-        my $mappedId = $lineMapping->{$lineNum};
-        # If the header was valid and the ID wasn't filtered out in a previous step
-        if ($mappedId and $filteredSeqIds{$mappedId}) {
-            $out->print(">$lineMapping->{$lineNum}\n");
-            $isValidSeq = 1;
-        } else {
-            $isValidSeq = 0;
+    if ($help) {
+        if ($status) {
+            print "$help\n";
+            exit(EX_OK);
         }
-    } elsif ($isValidSeq) {
-        # Print the current line from user-specified FASTA file
-        $out->print($line);
+        print STDERR "$help\n";
+        exit(EX_USAGE);
     }
-    $lineNum++;
-}
 
-close $out;
-close $in;
+    my $config = $optionParser->getOptions();
 
 
+    # A mapping of line number in the original input FASTA file to sequence ID
+    my $lineMapping = loadMappingFile($config->{sequence_mapping_file});
+
+    # All IDs come in the sequence ID list and metadata file, both those sourced from the FASTA file
+    # and those IDs added by family addition
+    my $seqCollection = new EFI::Sequence::Collection();
+    $seqCollection->load($config->{sequence_meta_file});
+    my @seqIds = $seqCollection->getSequenceIds();
+
+    # filteredSeqIds is used to exclude any IDs/sequences in the FASTA file that were excluded due to
+    # filtering in a prior step.
+    my %filteredSeqIds = map { $_ => 1 } @seqIds;
 
 
+    open my $in, "<", $config->{uploaded_fasta} or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read input fasta file '$config->{uploaded_fasta}': $!",
+    );
+    open my $out, ">", $config->{output_sequence_file} or EFI::Exception->throw(
+        code    => EX_CANTCREAT,
+        message => "Unable to write to output fasta file '$config->{output_sequence_file}': $!",
+    );
 
+    my $lineNum = 0;
+    my $isValidSeq = 0;
+    while (my $line = <$in>) {
+        if ($line =~ m/^>/) {
+            my $mappedId = $lineMapping->{$lineNum};
+            # If the header was valid and the ID wasn't filtered out in a previous step
+            if ($mappedId and $filteredSeqIds{$mappedId}) {
+                $out->print(">$lineMapping->{$lineNum}\n");
+                $isValidSeq = 1;
+            } else {
+                $isValidSeq = 0;
+            }
+        } elsif ($isValidSeq) {
+            # Print the current line from user-specified FASTA file
+            $out->print($line);
+        }
+        $lineNum++;
+    }
 
-
-
-
-
+    close $out;
+    close $in;
+});
 
 
 #
@@ -99,7 +99,10 @@ sub loadMappingFile {
 
     my $mapping = {};
 
-    open my $fh, "<", $file or die "Unable to read mapping file $file: $!";
+    open my $fh, "<", $file or EFI::Exception->throw(
+        code    => EX_NOINPUT,
+        message => "Unable to read mapping file '$file': $!",
+    );
 
     my $headerLine = <$fh>;
 

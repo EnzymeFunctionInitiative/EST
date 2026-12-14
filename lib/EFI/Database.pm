@@ -12,6 +12,8 @@ use File::Basename qw(dirname);
 use lib dirname(abs_path(__FILE__)) . "/../";
 
 use EFI::Database::Schema qw(:dbi get_dbi_name);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_SOFTWARE EX_TEMPFAIL EX_NOPERM EX_CONFIG);
 
 
 use constant ERR_DBI => 1;
@@ -36,7 +38,12 @@ sub new {
     my $self = {};
     bless($self, $class);
 
-    die "Require config argument" if not $args{config};
+    if (not $args{config}) {
+        EFI::Exception->throw(
+            code    => EX_SOFTWARE,
+            message => "Require config argument",
+        );
+    }
 
     # Assume config file is existing, because validation should occur upstream
     $self->parseConfig($args{config}, $args{db_name});
@@ -67,7 +74,12 @@ sub parseConfig {
     my $dbName = shift || "";
 
     my $cfg = new Config::IniFiles(-file => $efiConfigFile);
-    die "Unable to parse config file: " . join("; ", @Config::IniFiles::errors), "\n" if not defined $cfg;
+    if (not defined $cfg) {
+        EFI::Exception->throw(
+            code    => EX_CONFIG,
+            message => "Unable to parse config file '$efiConfigFile': " . join("; ", @Config::IniFiles::errors),
+        );
+    }
 
     $self->{user} = $cfg->val("database", "user");
     $self->{password} = $cfg->val("database", "password");
@@ -83,16 +95,19 @@ sub parseConfig {
         $self->{dbi} = DBI_MARIADB;
     } else {
         $self->{error} = ERR_DBI;
+        $self->{error_code} = EX_CONFIG;
         return 0;
     }
 
     if ($self->{dbi} == DBI_MYSQL or $self->{dbi} == DBI_MARIADB) {
         if (not $self->{user} or not $self->{password}) {
             $self->{error} = ERR_AUTH;
+            $self->{error_code} = EX_CONFIG;
             return 0;
         }
         if (not $self->{host} or not $self->{port}) {
             $self->{error} = ERR_HOST;
+            $self->{error_code} = EX_CONFIG;
             return 0;
         }
     }
@@ -106,6 +121,7 @@ sub parseConfig {
 
     if (not $self->{name}) {
         $self->{error} = ERR_DB_NAME;
+        $self->{error_code} = EX_CONFIG;
         return 0;
     }
 
@@ -132,6 +148,12 @@ sub tableExists {
     my $dbhCache = shift;
 
     my $dbh = $dbhCache ? $dbhCache : $self->getHandle();
+    if (not $dbh) {
+        EFI::Exception->throw(
+            code    => $self->getErrorCode(),
+            message => "Unable to connect to database to check table '$tableName': " . $self->getError(),
+        );
+    }
 
     my $sth = $dbh->table_info('', '', '', 'TABLE');
     while (my (undef, undef, $name) = $sth->fetchrow_array()) {
@@ -173,23 +195,33 @@ sub getHandle {
         $connStr .= ";mysql_local_infile=1" if $self->{load_infile};
 
         eval {
-            $dbh = DBI->connect($connStr, $self->{user}, $self->{password});
+            $dbh = DBI->connect(
+                $connStr, $self->{user}, $self->{password},
+                { RaiseError => 1, PrintError => 0 },
+            );
+            # Increase the amount of elements that can be concat together (to avoid truncation)
+            $dbh->do('SET @@group_concat_max_len = 3000') if $self->{dbi} == DBI_MYSQL;
+            $dbh->{mysql_auto_reconnect} = 1 if $self->{dbi} == DBI_MYSQL;
         };
-        if ($@) {
-            $self->parseError($@);
+        if ($@ || not $dbh) {
+            $self->parseError($@ || $DBI::errstr || "Unknown database connection error");
             return undef;
         }
-
-        # Increase the amount of elements that can be concat together (to avoid truncation)
-        $dbh->do('SET @@group_concat_max_len = 3000') if $self->{dbi} == DBI_MYSQL;
-
-        $dbh->{mysql_auto_reconnect} = 1 if $self->{dbi} == DBI_MYSQL;
     } elsif ($self->{dbi} == DBI_SQLITE) {
+        if (not -f $self->{name}) {
+            $self->{error} = ERR_DB_NAME;
+            $self->{error_code} = EX_NOINPUT;
+            $self->{error_detail} = "SQLite database file '$self->{name}' does not exist";
+            return undef;
+        }
         eval {
-            $dbh = DBI->connect("DBI:SQLite:dbname=$self->{name}","","");
+            $dbh = DBI->connect(
+                "DBI:SQLite:dbname=$self->{name}", "", "",
+                { RaiseError => 1, PrintError => 0 },
+            );
         };
-        if ($@) {
-            $self->parseError($@);
+        if ($@ || not $dbh) {
+            $self->parseError($@ || $DBI::errstr || "Unknown SQLite connection error");
             return undef;
         }
     }
@@ -204,25 +236,31 @@ sub getHandle {
 # parseError - private method
 #
 # Parse errors output from the DBI connect method.  Sets an internal
-# variable with the error number.
+# variable with the error number and standardized EFI exit code.
 #
 # Parameters:
 #    $error - the error captured by the eval command when calling DBI->connect
 #
 sub parseError {
     my $self = shift;
-    my $error = shift;
+    my $error = shift // "";
+    $self->{error_detail} = $error;
 
     if ($error =~ m/install_driver/s) {
         $self->{error} = ERR_DBI;
-    } elsif ($error =~ m/Access denied/s) {
+        $self->{error_code} = EX_CONFIG;
+    } elsif ($error =~ m/Access denied/si) {
         $self->{error} = ERR_AUTH;
-    } elsif ($error =~ m/Unknown database/s) {
+        $self->{error_code} = EX_NOPERM;
+    } elsif ($error =~ m/Unknown database/si) {
         $self->{error} = ERR_DB_NAME;
-    } elsif ($error =~ m/Unknown .*host/s) {
+        $self->{error_code} = EX_CONFIG;
+    } elsif ($error =~ m/Unknown .*host/si) {
         $self->{error} = ERR_HOST;
+        $self->{error_code} = EX_CONFIG;
     } else {
         $self->{error} = ERR_UNKNOWN;
+        $self->{error_code} = EX_TEMPFAIL;
     }
 }
 
@@ -230,10 +268,17 @@ sub parseError {
 sub getError {
     my $self = shift;
     if ($self->{error}) {
-        return $ERROR_MSG{$self->{error}};
+        my $base = $ERROR_MSG{$self->{error}} // "Unknown database error";
+        return $self->{error_detail} ? "$base ($self->{error_detail})" : $base;
     } else {
         return "";
     }
+}
+
+
+sub getErrorCode {
+    my $self = shift;
+    return $self->{error_code} // EX_TEMPFAIL;
 }
 
 
@@ -328,6 +373,8 @@ One of the DBI constants defined in B<EFI::Database::Schema> (e.g. C<DBI_MYSQL>)
 =head4 Example Usage
 
     use EFI::Database::Schema qw(:dbi get_dbi_name);
+use EFI::Exception;
+use EFI::ExitCodes qw(EX_NOINPUT EX_SOFTWARE EX_TEMPFAIL EX_NOPERM EX_CONFIG);
     my $dbiType = $db->getDbiType();
     print "Database interface is " . get_dbi_name($dbiType) . "\n";
 
