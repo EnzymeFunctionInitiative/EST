@@ -41,6 +41,18 @@ process get_length_histogram_fasta {
     """
 }
 
+process get_uniprot_ids {
+    input:
+        path accession_table
+    output:
+        path "uniprot_ids.txt"
+
+    script:
+    """
+    awk 'NR > 1 {print \$1}' ${accession_table} > uniprot_ids.txt
+    """
+}
+
 workflow {
     writeRunInfo()
 
@@ -59,8 +71,11 @@ workflow {
     // Process the sunburst_stats.json and import_stats.json files
     process_sunburst_stats(sunburst_data.stats_file, sequence_id_files.import_stats)
 
+    // Get the list of UniProt IDs from the accession table
+    uniprot_id_file = get_uniprot_ids(sequence_id_files.accession_table)
+
     // Get fasta file of UniProtKB-level sequences
-    fasta_file = get_sequences(sequence_id_files.accession_table, params.fasta_db)
+    fasta_file = get_sequences(uniprot_id_file, params.fasta_db)
 
     // Plot the sequence lengths for UniProtKB, Uniref90, Uniref50
     seq_versions = ["uniprot", "uniref90", "uniref50"]
