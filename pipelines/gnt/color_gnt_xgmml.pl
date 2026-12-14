@@ -124,8 +124,8 @@ sub getGntData {
 
     foreach my $node (values %$gntData) {
         $node->{has_neighbors} = $node->{num_neighbors} > 0;
-        $node->{neighbor_pfam} = split(m/,/, $node->{neighbor_pfam} // "");
-        $node->{neighbor_interpro} = split(m/,/, $node->{neighbor_interpro} // "");
+        $node->{neighbor_pfam} = [ split(m/,/, $node->{neighbor_pfam} // "") ];
+        $node->{neighbor_interpro} = [ split(m/,/, $node->{neighbor_interpro} // "") ];
         delete @{$node}{ qw(accession num_neighbors) };
     }
 
