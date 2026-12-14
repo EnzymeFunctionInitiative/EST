@@ -33,6 +33,21 @@ sub new {
 }
 
 
+sub _is_only_missing_entries_error {
+    my ($fastaErr) = @_;
+    return 0 unless defined $fastaErr;
+
+    my @lines = grep { /\S/ } split /\r?\n/, $fastaErr;
+    return 0 unless @lines;
+
+    for my $line (@lines) {
+        return 0 unless $line =~ /^\s*\[fastacmd\]\s+ERROR:\s+Entry\s+"[^"]*"\s+not\s+found\s*$/;
+    }
+
+    return 1;
+}
+
+
 # Retrieve sequences from the BLAST database and populate the $seqData structure (namely the {seq} key)
 sub getSequences {
     my $self = shift;
@@ -59,23 +74,37 @@ sub getSequences {
         );
     }
 
-    if ($exitStatus != 0 || not -e $tempFasta) {
-        my $rc = $exitStatus >> 8;
+    my $sig = $exitStatus & 127;
+    my $rc  = $exitStatus >> 8;
+    my $onlyMissingEntries = ($sig == 0 && $rc != 0 && _is_only_missing_entries_error($fastaErr));
+
+    if ($sig != 0 || ($rc != 0 && !$onlyMissingEntries) || ($rc == 0 && not -e $tempFasta)) {
         unlink($tempFasta) if -e $tempFasta;
         unlink($tempIdFile) if -e $tempIdFile;
         chomp($fastaErr) if defined $fastaErr;
+        my $statusDesc = $sig ? "signal $sig" : "exit $rc";
         EFI::Exception->throw(
             code    => EX_IOERR,
-            message => "fastacmd failed (exit $rc) for database '$self->{fasta_db}': " . ($fastaErr || "no output generated"),
+            message => "fastacmd failed ($statusDesc) for database '$self->{fasta_db}': " . ($fastaErr || "no output generated"),
         );
     }
 
-    my $processedIds = $self->convertSequences($tempFasta, $fastaFile, keys %$domainIdMap ? $domainIdMap : $domains, $userSequences);
+    my $processedIds;
+    if (-e $tempFasta) {
+        $processedIds = $self->convertSequences($tempFasta, $fastaFile, keys %$domainIdMap ? $domainIdMap : $domains, $userSequences);
+    } else {
+        open my $out, ">", $fastaFile or EFI::Exception->throw(
+            code    => EX_CANTCREAT,
+            message => "Unable to write to '$fastaFile' fasta file: $!",
+        );
+        close $out;
+        $processedIds = {};
+    }
 
     $self->writeUserSequences($fastaFile, $allInputIds, $processedIds, $userSequences);
 
-    unlink($tempFasta);
-    unlink($tempIdFile);
+    unlink($tempFasta) if -e $tempFasta;
+    unlink($tempIdFile) if -e $tempIdFile;
 
     return scalar keys %$processedIds;
 }
