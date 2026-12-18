@@ -81,8 +81,8 @@ process all_by_all_blast {
         -b ${max_hits} \
         -v ${max_hits} \
         -a ${task.cpus} \
-        ${extra_args} \
-        -o ${frac}.tab
+        -o ${frac}.tab \
+        ${extra_args}
 
     # transcode to parquet for speed, creates frac.tab.parquet
     python $projectDir/../shared/axa_blast/transcode_blast.py --blast-output ${frac}.tab
@@ -126,8 +126,8 @@ process all_by_all_blastplus {
         -evalue ${params.blast_evalue} \
         -max_target_seqs ${max_hits} \
         -num_threads ${task.cpus} \
-        ${extra_args} \
-        -out ${frac}.tab
+        -out ${frac}.tab \
+        ${extra_args}
 
     # transcode to parquet for speed, creates frac.tab.parquet
     python $projectDir/../shared/axa_blast/transcode_blast.py --blast-output ${frac}.tab
