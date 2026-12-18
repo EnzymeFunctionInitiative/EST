@@ -124,7 +124,7 @@ def render_params(output_dir, import_mode, sequence_version, job_id, efi_config,
                   sequence_filter=None, input_file=None, import_blast_fasta_db=None,
                   import_blast_num_matches=None, import_blast_evalue=None, domain_region=None,
                   domain_family=None, all_by_all_engine=None, all_by_all_sensitivity=None,
-                  all_by_all_extra_args=None, **kwargs: dict):
+                  all_by_all_max_hits=None, all_by_all_extra_args=None, **kwargs: dict):
     params = {
         "final_output_dir": output_dir,
         "input_file": input_file,
@@ -144,6 +144,7 @@ def render_params(output_dir, import_mode, sequence_version, job_id, efi_config,
         "blast_evalue": blast_evalue,
         "all_by_all_engine": all_by_all_engine,
         "all_by_all_sensitivity": all_by_all_sensitivity,
+        "all_by_all_max_hits": all_by_all_max_hits,
         "all_by_all_extra_args": all_by_all_extra_args,
         "sequence_version": sequence_version,
         "domain": domain,

@@ -40,7 +40,7 @@ run_case "blastplus"         --all_by_all_engine "blast+"
 run_case "diamond_default"   --all_by_all_engine diamond
 run_case "diamond_sensitive" --all_by_all_engine diamond --all_by_all_sensitivity sensitive
 run_case "mmseqs2"           --all_by_all_engine mmseqs2
-run_case "mmseqs2_maxhits5"  --all_by_all_engine mmseqs2 --blast_num_matches 5
+run_case "mmseqs2_maxhits5"  --all_by_all_engine mmseqs2 --all_by_all_max_hits 5
 
 python3 - "${OUT_BASE}" <<'PY'
 import os, subprocess, sys
@@ -83,7 +83,7 @@ for case in cases:
     edge_counts[case] = n_edges
     print(f"{case:18s}: edges={n_edges:7d}, pident=[{min_pid:.2f}, {max_pid:.2f}], fastacmd=OK")
 
-assert edge_counts["mmseqs2_maxhits5"] < edge_counts["mmseqs2"], "blast_num_matches did not cap hits"
+assert edge_counts["mmseqs2_maxhits5"] < edge_counts["mmseqs2"], "all_by_all_max_hits did not cap hits"
 print("All engine parity and database checks PASSED.")
 PY
 

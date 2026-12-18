@@ -41,14 +41,15 @@ def resolveDiamondSensitivityFlag(raw_sensitivity) {
 
 
 def resolveAllByAllMaxHits() {
+    def resolved = params.blast_num_matches != null ? params.blast_num_matches : params.all_by_all_max_hits
     def parsed
     try {
-        parsed = params.blast_num_matches.toString().toLong()
+        parsed = resolved.toString().toLong()
     } catch (NumberFormatException e) {
-        error "Invalid params.blast_num_matches value '${params.blast_num_matches}': must be a positive integer."
+        error "Invalid max hits value '${resolved}': must be a positive integer."
     }
     if (parsed < 1) {
-        error "Invalid params.blast_num_matches value '${params.blast_num_matches}': must be >= 1."
+        error "Invalid max hits value '${resolved}': must be >= 1."
     }
     return parsed
 }
