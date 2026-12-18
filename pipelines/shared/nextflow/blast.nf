@@ -41,17 +41,7 @@ def resolveDiamondSensitivityFlag(raw_sensitivity) {
 
 
 def resolveAllByAllMaxHits() {
-    def default_max_hits = 1000000
-    def max_hits_param = params.all_by_all_max_hits
-    def legacy_param = params.blast_num_matches
-    def resolved
-    if (max_hits_param != null && max_hits_param.toString().toLong() != default_max_hits) {
-        resolved = max_hits_param
-    } else if (legacy_param != null && legacy_param.toString().toLong() != default_max_hits) {
-        resolved = legacy_param
-    } else {
-        resolved = max_hits_param != null ? max_hits_param : (legacy_param != null ? legacy_param : default_max_hits)
-    }
+    def resolved = params.blast_num_matches != null ? params.blast_num_matches : params.all_by_all_max_hits
     def parsed
     try {
         parsed = resolved.toString().toLong()
