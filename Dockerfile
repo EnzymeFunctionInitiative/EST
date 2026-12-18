@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM python:3.10-bullseye
 
 RUN apt update && apt install -y \
@@ -17,15 +18,10 @@ RUN apt update && apt install -y \
     && rm -rf /var/lib/apt/lists/*
 #    libc6-i386 \
 
-COPY requirements.txt app/
+# set up Perl environment (only rebuilds when cpanfile changes)
 COPY cpanfile .
-COPY lib/pyEFI /lib/pyEFI
-
-# set up python environment
-RUN pip3 install -r app/requirements.txt
-
-# set up Perl environment
-RUN cpanm --installdeps .
+RUN --mount=type=cache,target=/root/.cpanm \
+    cpanm --installdeps .
 
 # install blastall
 RUN curl -o /opt/blast-2.2.26.tar.gz https://ftp.ncbi.nlm.nih.gov/blast/executables/legacy.NOTSUPPORTED/2.2.26/blast-2.2.26-x64-linux.tar.gz && \
@@ -93,7 +89,24 @@ RUN mkdir -p /opt/diamond && \
     rm /opt/diamond/diamond.tar.gz
 ENV PATH="${PATH}:/opt/diamond"
 
+# install MMseqs2 (20-ae60e)
+RUN curl -fL -o /opt/mmseqs.tar.gz https://github.com/soedinglab/MMseqs2/releases/download/20-ae60e/mmseqs-linux-avx2.tar.gz && \
+    tar xzf /opt/mmseqs.tar.gz -C /opt && \
+    rm /opt/mmseqs.tar.gz
+ENV PATH="${PATH}:/opt/mmseqs/bin"
+
 RUN mkdir -p /opt/shortbred && \
     git clone https://github.com/EnzymeFunctionInitiative/shortbred-src.git /opt/shortbred
 ENV PATH="${PATH}:/opt/shortbred"
 
+# set up Python third-party dependencies (only rebuilds when requirements.txt changes)
+COPY requirements.txt app/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -v '^\./lib/pyEFI$' app/requirements.txt > app/requirements.deps.txt && \
+    pip3 install -r app/requirements.deps.txt && \
+    rm app/requirements.deps.txt
+
+# install local pyEFI package last (only rebuilds when lib/pyEFI source changes)
+COPY lib/pyEFI /lib/pyEFI
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip3 install --no-deps /lib/pyEFI

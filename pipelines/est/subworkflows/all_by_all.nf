@@ -1,15 +1,40 @@
 
-include { all_by_all_blast; blastreduce; blastreduce_transcode_fasta; condense_redundant; create_blast_db; restore_condensed; remove_self_alignments; sort_and_split_fasta } from "../../shared/nextflow/blast.nf"
+include {
+    all_by_all_blast;
+    all_by_all_blastplus;
+    all_by_all_diamond;
+    all_by_all_mmseqs2;
+    blastreduce;
+    blastreduce_transcode_fasta;
+    condense_redundant;
+    create_blast_db;
+    create_blastplus_db;
+    create_diamond_db;
+    create_mmseqs2_db;
+    normalizeAllByAllEngine;
+    resolveAllByAllMaxHits;
+    resolveDiamondSensitivityFlag;
+    restore_condensed;
+    remove_self_alignments;
+    sort_and_split_fasta
+} from "../../shared/nextflow/blast.nf"
 
 workflow ALL_BY_ALL {
     take:
         original_fasta
 
     main:
+        // Validate AxA engine and search parameters early before launching tasks
+        def axa_engine = normalizeAllByAllEngine(params.all_by_all_engine)
+        resolveAllByAllMaxHits()
+        if (axa_engine == "diamond") {
+            resolveDiamondSensitivityFlag(params.all_by_all_sensitivity)
+        }
+
         // For stats computation later; using the original fasta file
         fasta_lengths_parquet = blastreduce_transcode_fasta(original_fasta)
 
-        // Cluster redundant sequences for BLAST computation (formerly known as multiplex).
+        // Cluster redundant sequences for AxA computation (formerly known as multiplex).
         // Only performed when input sequences are from Uniprot, since sequence sets from
         // UniRef90 and UniRef50 are already sequence-unique.
         if (params.multiplex && params.sequence_version == "uniprot") {
@@ -21,14 +46,29 @@ workflow ALL_BY_ALL {
             condensed = Channel.empty()
         }
 
-        // Create BLAST database
+        // Always create binary BLAST database required downstream (e.g. sunburst sequence retrieval)
         blastdb = create_blast_db(blast_input_fasta)
 
-        // All-by-all BLAST
+        // Split FASTA into shards for parallel all-by-all search
         fasta_shards = sort_and_split_fasta(blast_input_fasta)
 
-        blast_input = blastdb.combine(fasta_shards.transpose(), by: 0)
-        blast_fractions = all_by_all_blast( blast_input ).groupTuple()
+        // Run engine-specific database creation (when needed) and all-by-all search
+        if (axa_engine == "blast") {
+            axa_input = blastdb.combine(fasta_shards.transpose(), by: 0)
+            blast_fractions = all_by_all_blast(axa_input).groupTuple()
+        } else if (axa_engine == "blast+") {
+            blastplus_db = create_blastplus_db(blast_input_fasta)
+            axa_input = blastplus_db.combine(fasta_shards.transpose(), by: 0)
+            blast_fractions = all_by_all_blastplus(axa_input).groupTuple()
+        } else if (axa_engine == "diamond") {
+            diamond_db = create_diamond_db(blast_input_fasta)
+            axa_input = diamond_db.combine(fasta_shards.transpose(), by: 0)
+            blast_fractions = all_by_all_diamond(axa_input).groupTuple()
+        } else if (axa_engine == "mmseqs2") {
+            mmseqs2_db = create_mmseqs2_db(blast_input_fasta)
+            axa_input = mmseqs2_db.combine(fasta_shards.transpose(), by: 0)
+            blast_fractions = all_by_all_mmseqs2(axa_input).groupTuple()
+        }
 
         // Eliminate duplicates
         top_triangle_parquet = blastreduce(blast_fractions.join(fasta_lengths_parquet))
@@ -44,5 +84,6 @@ workflow ALL_BY_ALL {
     emit:
         fasta_lengths_parquet = fasta_lengths_parquet
         blast_parquet = reduced_blast_parquet
+        blastdb = blastdb
 }
 
