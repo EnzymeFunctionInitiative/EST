@@ -58,8 +58,8 @@ def resolveAllByAllMaxHits() {
 process all_by_all_blast {
     label 'TASK_axa'
 
-    cpus params.blastp_threads
-    memory params.blastp_memory_limit
+    cpus params.axa_threads
+    memory params.axa_memory_limit
 
     input:
         tuple val(fid), path(blast_db_files, arity: 5), val(blast_db_name), path(frac)
@@ -105,8 +105,8 @@ process all_by_all_blast {
 process all_by_all_blastplus {
     label 'TASK_axa'
 
-    cpus params.blastp_threads
-    memory params.blastp_memory_limit
+    cpus params.axa_threads
+    memory params.axa_memory_limit
 
     input:
         tuple val(fid), path(blast_db_files), val(blast_db_name), path(frac)
@@ -150,8 +150,8 @@ process all_by_all_blastplus {
 process all_by_all_diamond {
     label 'TASK_axa'
 
-    cpus params.blastp_threads
-    memory params.blastp_memory_limit
+    cpus params.axa_threads
+    memory params.axa_memory_limit
 
     input:
         tuple val(fid), path(diamond_db), val(diamond_db_name), path(frac)
@@ -197,8 +197,8 @@ process all_by_all_diamond {
 process all_by_all_mmseqs2 {
     label 'TASK_axa'
 
-    cpus params.blastp_threads
-    memory params.blastp_memory_limit
+    cpus params.axa_threads
+    memory params.axa_memory_limit
 
     input:
         tuple val(fid), path(mmseqs_db_files), val(mmseqs_db_name), path(frac)
